@@ -91,8 +91,8 @@ function heatmapCard(host) {
     box.innerHTML = heads.map(g => `<div class="hm-sec" style="left:${g.x + GAP / 2}px;top:${g.y + GAP / 2}px;width:${g.w - GAP}px;height:${g.h - GAP}px">${g.head ? `<div class="hm-sec-h"><span>${esc(SECTORS[g.s]?.short || g.s)}</span>${g.r != null ? `<b>${fmt.pct(g.r, 1)}</b>` : ''}</div>` : ''}</div>`).join('')
       + tiles.map(({ item: p, x, y, w, h }, i) => {
         const tw = w - GAP, th = h - GAP, area = tw * th;
-        // Sizes fit the text: "−12.34%" needs about 84 px at md, 56 px at sm.
-        const size = tw >= 120 && th >= 96 && area > 16000 ? 'lg' : tw >= 86 && th >= 68 ? 'md' : tw >= 56 && th >= 44 ? 'sm' : tw >= 12 + p.t.length * 7.5 && th >= 20 ? 'xs' : 'none';
+        // Sizes fit the text: "−12.34%" needs about 84 px at md, 62 px at sm.
+        const size = tw >= 120 && th >= 96 && area > 16000 ? 'lg' : tw >= 86 && th >= 68 ? 'md' : tw >= 62 && th >= 44 ? 'sm' : tw >= 12 + p.t.length * 7.5 && th >= 20 ? 'xs' : 'none';
         const logoAt = !logoKey(p.t) ? '' : size === 'lg' ? (tw >= 150 ? 'tr' : 'bl') : size === 'md' && th >= 100 ? 'bl' : size === 'md' && tw >= 130 ? 'tr' : '';
         const pct = p.r == null ? '—' : fmt.pct(p.r, 2);
         const arrow = p.r == null || Math.abs(p.r) < 0.005 ? '' : `<span class="hm-arr">${icon(p.r > 0 ? 'arrow-up' : 'arrow-down', 'xs')}</span>`;
