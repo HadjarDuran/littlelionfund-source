@@ -55,10 +55,15 @@ a different student than the one reading this.
   2012, trades recorded in the app, cached price histories, and a daily NAV
   snapshot from a Cloudflare cron trigger that also keeps the current
   month's unit value up to date.
-- The fund's **full trade history since May 2012** (about 1,100 buys, sells,
-  splits and spinoffs) is imported from the Master File spreadsheet into
-  `Lion/public/data/ledger.json` by `Lion/scripts/import_ledger.py`. It powers the
-  Activity page, realized gains, past holdings and trade markers on charts.
+- The fund's **full record since May 2012** comes from the myICLUB
+  Transaction Summary export (508 trades, 981 dividends and other
+  distributions, 22 splits/spinoffs/mergers, 61 member deposits and
+  withdrawals). `Lion/scripts/myiclub/` parses it into
+  `Lion/public/data/ledger.json` and rebuilds the unit value for every trading
+  day into `Lion/public/data/fund.json`. That daily record is the fund
+  performance line everywhere. It also powers Activity, realized gains,
+  past holdings and trade markers. The Master File spreadsheet import it
+  replaced is gone. myICLUB is the record of truth.
 - Live prices come from Finnhub; daily price history from Stooq, falling back
   to Yahoo Finance. Benchmarks (S&P 500, Nasdaq-100, Dow, Russell 2000, sector
   SPDR ETFs) use the same history endpoint.

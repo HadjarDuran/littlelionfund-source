@@ -1,16 +1,20 @@
 // ---------------------------------------------------------------------------
 // views/sources.js — "Data": the raw numbers behind every chart, so anyone can
 // check them against the spreadsheets (and download them as CSV). Read-only.
-//   How it's calculated · Unit value · Daily snapshots · Trades · Holdings · Checks
+//   How it's calculated · Fund record · Month-ends · Members · Daily snapshots
+//   · Trades · Prices · Holdings · Checks (with the manager's "sync to myICLUB")
 // ---------------------------------------------------------------------------
 
 const dataState = { tab: 'how', q: '' };
 let _navDaily = null;
 
 const DATA_TABS = [
-  ['how', 'How it\'s calculated'], ['uv', 'Unit value'], ['daily', 'Daily snapshots'],
-  ['trades', 'Trades'], ['holdings', 'Holdings'], ['checks', 'Checks'],
+  ['how', 'How it\'s calculated'], ['fund', 'Fund record'], ['uv', 'Month-ends'], ['members', 'Members'], ['daily', 'Daily snapshots'],
+  ['trades', 'Trades'], ['prices', 'Prices'], ['holdings', 'Holdings'], ['checks', 'Checks'],
 ];
+const TXN_LABEL = x => x.type === 'buy' ? (x.drip ? (x.memo || 'Dividend reinvested') : 'Buy') : x.type === 'sell' ? 'Sell'
+  : x.type === 'dividend' ? (x.memo || 'Dividend') : x.type === 'split' ? `Split ${x.ratio || ''}` : x.type === 'spinoff' ? 'Spinoff' : x.type === 'merger' ? 'Merger' : (x.memo || x.type);
+const MEMBER_LABEL = { deposit: 'Deposit', withdrawal: 'Withdrawal', withdrawal_valued: 'Withdrawal (units valued)', withdrawal_paid: 'Withdrawal (paid)' };
 
 // Column definitions: [header, value(row) for CSV, html(row) for the table (optional), align]
 function dataTable(tab) {
@@ -18,16 +22,65 @@ function dataTable(tab) {
   if (tab === 'uv') {
     const spike = new Set(uvSpikes().map(r => r.d));
     const rows = S.uv.map(r => ({ d: dt.fromMDY(r.d), u: +r.u, sp: r.sp })).filter(r => r.u > 0).sort((a, b) => b.d.localeCompare(a.d));
-    rows.forEach((r, i) => { const p = rows[i + 1]; r.chg = p ? (r.u / p.u - 1) * 100 : null; r.used = !spike.has(r.d); });
+    rows.forEach((r, i) => { const p = rows[i + 1]; r.chg = p ? (r.u / p.u - 1) * 100 : null; r.used = !spike.has(r.d); r.rb = rebuiltAt(r.d); r.diff = r.rb ? (r.u / r.rb - 1) * 100 : null; });
     return {
-      title: 'Month-end unit value', file: 'llf-unit-value',
-      sub: 'The official record, typed in each month (Unit Value page). This is what the returns table and the default performance chart use.',
+      title: 'Month-end unit value, as typed in', file: 'llf-unit-value',
+      sub: 'The month-ends typed into the spreadsheet and the Unit Value page, next to the same day in the record rebuilt from myICLUB. The charts and returns use the rebuilt record; a difference over 1% is flagged.',
       rows, cols: [
         ['Month-end', r => r.d, r => dt.long(r.d), 'left'],
         ['Unit value', r => num(r.u, 4), r => fmt.usd(r.u)],
         ['Change vs. prior month (%)', r => num(r.chg), r => `<span class="${signCls(r.chg)}">${fmt.pct(r.chg, 1)}</span>`],
         ['S&P 500 as recorded', r => r.sp ?? '', r => (r.sp ? fmt.int(r.sp) : '<span class="muted">—</span>')],
-        ['Used in returns', r => (r.used ? 'yes' : 'no: likely typo'), r => (r.used ? '<span class="muted">yes</span>' : '<span class="badge warn">no · likely typo</span>')],
+        ['Rebuilt from myICLUB', r => num(r.rb, 4), r => (r.rb ? fmt.usd(r.rb) : '<span class="muted">—</span>')],
+        ['Difference (%)', r => num(r.diff), r => (r.diff == null ? '' : Math.abs(r.diff) > 1 ? `<span class="badge warn">${fmt.pct(r.diff, 1)}</span>` : `<span class="muted">${fmt.pct(r.diff, 2)}</span>`)],
+      ],
+    };
+  }
+  if (tab === 'fund') {
+    const F = S.fundDaily;
+    const rows = (F?.rows || []).map((r, i, a) => ({ d: r[0], uv: r[1], nav: r[2], cash: r[3], units: r[4], chg: i ? (r[1] / a[i - 1][1] - 1) * 100 : null })).reverse();
+    return {
+      title: 'Daily unit value, rebuilt from myICLUB', file: 'llf-fund-daily',
+      sub: `Every trading day since May 2012: the shares the fund held that day (every buy, sale, reinvested dividend and split in the myICLUB record) × that day's closing price, plus cash, ÷ units outstanding (from every member deposit and withdrawal). ${F ? `Record exported ${dt.long(F.generated)}.` : 'Not loaded.'} This is the line on every "Unit value" chart and the returns table.`,
+      loading: !F, rows, cols: [
+        ['Date', r => r.d, r => dt.long(r.d), 'left'],
+        ['Unit value', r => num(r.uv, 4), r => fmt.usd(r.uv)],
+        ['Day change (%)', r => num(r.chg, 3), r => `<span class="${signCls(r.chg)}">${r.chg == null ? '—' : fmt.pct(r.chg, 2)}</span>`],
+        ['Fund value', r => num(r.nav), r => fmt.usd(r.nav, 0)],
+        ['Cash', r => num(r.cash), r => fmt.usd(r.cash, 0)],
+        ['Units', r => num(r.units, 6), r => fmt.shares(r.units)],
+      ],
+    };
+  }
+  if (tab === 'members') {
+    let run = 0;
+    const rows = (S.ledger?.members || []).map(m => { run += m.units; return { ...m, after: run }; }).reverse();
+    return {
+      title: 'Member deposits and withdrawals', file: 'llf-members',
+      sub: 'From myICLUB. Each deposit buys units at the unit value of the latest valuation; each withdrawal sells them. The units add up to the fund\'s units outstanding.',
+      loading: !S.ledger, rows, cols: [
+        ['Date', r => r.d, r => dt.long(r.d), 'left'],
+        ['Type', r => MEMBER_LABEL[r.type] || r.type, r => esc(MEMBER_LABEL[r.type] || r.type), 'left'],
+        ['Cash', r => num(r.cash), r => (r.cash ? `<span class="${signCls(r.cash)}">${fmt.usdSigned(r.cash)}</span>` : '<span class="muted">—</span>')],
+        ['Units', r => num(r.units, 6), r => (r.units ? fmt.shares(r.units) : '<span class="muted">—</span>')],
+        ['Unit value used', r => num(r.uv, 4), r => (r.uv ? fmt.usd(r.uv) : '<span class="muted">—</span>')],
+        ['Units after', r => num(r.after, 6), r => fmt.shares(r.after)],
+      ],
+    };
+  }
+  if (tab === 'prices') {
+    const P = S.ledger?.priceSources || {};
+    const cur = new Set(S.hold.map(h => TICKER_ALIASES[h.t] || h.t));
+    const rows = Object.entries(P).map(([t, v]) => ({ t, ...v, name: S.ledger.securities?.[t]?.name || '', now: cur.has(t) })).sort((a, b) => b.held[1].localeCompare(a.held[1]));
+    return {
+      title: 'Where each stock\'s price history comes from', file: 'llf-price-sources',
+      sub: 'Used to value the fund every day it held the stock. Checked against the prices the fund actually traded at (the "fits trades" column is the largest gap). Delisted stocks ship with the site; the rest load live.',
+      loading: !S.ledger, rows, search: r => r.t + ' ' + r.name, cols: [
+        ['Ticker', r => r.t, r => `<a href="#/stock/${encodeURIComponent(r.t)}" class="strong">${esc(r.t)}</a>${r.now ? ' <span class="badge">held</span>' : ''}`, 'left'],
+        ['Name', r => r.name, r => `<span class="muted">${esc(r.name)}</span>`, 'left'],
+        ['Held', r => `${r.held[0]} to ${r.held[1]}`, r => `${dt.monYr(r.held[0])} – ${dt.monYr(r.held[1])}`, 'left'],
+        ['Source', r => r.src || '', r => (r.est ? `<span class="badge warn">${esc(r.src || '')}</span>` : esc(r.src || '')), 'left'],
+        ['Fits trades (max gap %)', r => (r.maxdev == null ? '' : num(r.maxdev * 100, 1)), r => (r.maxdev == null ? '<span class="muted">—</span>' : r.maxdev > 0.05 ? `<span class="badge warn" title="One trade's recorded price is this far from that day's close: usually a limit order or a trade booked a day off">${(r.maxdev * 100).toFixed(1)}%</span>` : `<span class="muted">${(r.maxdev * 100).toFixed(1)}%</span>`)],
       ],
     };
   }
@@ -46,22 +99,22 @@ function dataTable(tab) {
     };
   }
   if (tab === 'trades') {
-    const rows = allTxns().filter(x => x.type === 'buy' || x.type === 'sell');
-    const src = x => (x.src === 'app' ? 'Added in the app' : x.row ? `Master File row ${x.row}` : x.rows ? `Master File rows ${x.rows.join(', ')}` : 'Master File');
-    const flags = x => [x.est && 'date missing in the Master File (estimated)', x.noPx && 'sale price missing', x.drip && 'dividend reinvestment'].filter(Boolean);
+    const rows = allTxns();
+    const src = x => (x.src === 'app' ? 'Added in the app' : x.pg ? `myICLUB p. ${x.pg}` : 'myICLUB');
+    const flags = x => [x.est && 'date estimated', x.noPx && 'sale price missing'].filter(Boolean);
     return {
-      title: 'Every buy and sale', file: 'llf-trades',
-      sub: 'From the "LLF Inventory" sheet of the Master File (one sale here can combine several lots sold the same day), plus trades recorded in the app since.',
+      title: 'Every trade, dividend and corporate action', file: 'llf-trades',
+      sub: 'From the myICLUB Transaction Summary (page numbers given), plus trades recorded in the app since. Shares and prices are as traded; charts are split-adjusted.',
       rows, search: x => x.t, cols: [
         ['Date', x => x.d, x => dt.long(x.d), 'left'],
         ['Ticker', x => x.t, x => `<a href="#/stock/${encodeURIComponent(x.t)}" class="strong">${esc(x.t)}</a>`, 'left'],
-        ['Type', x => x.type, x => (x.type === 'buy' ? (x.drip ? 'Dividend reinvest' : 'Buy') : 'Sell'), 'left'],
-        ['Shares', x => num(x.sh, 4), x => fmt.shares(x.sh)],
+        ['Type', x => TXN_LABEL(x), x => esc(TXN_LABEL(x)), 'left'],
+        ['Shares', x => num(x.sh, 4), x => (x.sh != null ? fmt.shares(x.sh) : '')],
         ['Price', x => num(x.px, 4), x => (x.px ? fmt.usd(x.px) : '—')],
-        ['Amount', x => num(x.amt), x => (x.amt != null ? fmt.usd(x.amt) : '—')],
+        ['Amount', x => num(x.amt), x => (x.amt != null ? fmt.usd(x.amt) : '')],
         ['Realized gain', x => (x.type === 'sell' ? num(x.gain) : ''), x => (x.type === 'sell' && x.gain != null ? `<span class="${signCls(x.gain)}">${fmt.usdSigned(x.gain)}</span>` : '')],
         ['Source', src, x => `<span class="muted">${esc(src(x))}</span>`, 'left'],
-        ['Notes', x => flags(x).join('; '), x => flags(x).filter(f => f !== 'dividend reinvestment').map(f => `<span class="badge warn">${esc(f)}</span>`).join(' '), 'left'],
+        ['Notes', x => flags(x).join('; '), x => flags(x).map(f => `<span class="badge warn">${esc(f)}</span>`).join(' '), 'left'],
       ],
     };
   }
@@ -73,31 +126,64 @@ function dataTable(tab) {
     });
     return {
       title: 'Current holdings', file: 'llf-holdings',
-      sub: 'What the Holdings page says the fund owns now, next to what the trade history adds up to. Prices are the latest quotes.',
+      sub: 'What the Holdings page says the fund owns now, next to what the myICLUB record adds up to (buys, sales, reinvested dividends and splits). Prices are the latest quotes.',
       rows, search: p => p.t, cols: [
         ['Ticker', p => p.t, p => `<a href="#/stock/${encodeURIComponent(p.t)}" class="strong">${esc(p.t)}</a>`, 'left'],
         ['Sector', p => p.s, p => `<span class="muted">${esc(p.s || '')}</span>`, 'left'],
         ['Shares (Holdings)', p => num(p.sh, 4), p => fmt.shares(p.sh)],
-        ['Shares (trade history)', p => num(p.lOpen, 4), p => (p.lOpen == null ? '<span class="badge warn">not in history</span>' : Math.abs(p.lOpen - p.sh) > 0.01 ? `<span class="badge warn">${fmt.shares(p.lOpen)}</span>` : fmt.shares(p.lOpen))],
+        ['Shares (myICLUB)', p => num(p.lOpen, 4), p => (p.lOpen == null ? '<span class="badge warn">not in history</span>' : Math.abs(p.lOpen - p.sh) > 0.01 ? `<span class="badge warn">${fmt.shares(p.lOpen)}</span>` : fmt.shares(p.lOpen))],
         ['Avg cost', p => num(p.ac, 4), p => fmt.usd(p.ac)],
         ['Purchase date (Holdings)', p => p.d || '', p => (p.d ? dt.long(p.d) : '—')],
-        ['Position started (trade history)', p => p.lSince || '', p => (p.lSince ? (p.d && Math.abs(dt.days(p.d, p.lSince)) > 31 ? `<span class="badge warn">${dt.long(p.lSince)}</span>` : dt.long(p.lSince)) : '—')],
+        ['Position started (myICLUB)', p => p.lSince || '', p => (p.lSince ? (p.d && Math.abs(dt.days(p.d, p.lSince)) > 31 ? `<span class="badge warn">${dt.long(p.lSince)}</span>` : dt.long(p.lSince)) : '—')],
         ['Price', p => num(p.price), p => (p.hasPrice ? fmt.usd(p.price) : '—')],
         ['Market value', p => num(p.val), p => fmt.usd(p.val, 0)],
       ],
     };
   }
   if (tab === 'checks') {
-    const rows = holdingChecks().map(c => ({ kind: c.kind === 'not-held' ? 'Bought, never sold, not in Holdings' : c.kind === 'date' ? 'Different purchase dates' : c.kind === 'shares' ? 'Different share counts' : 'Not in trade history', msg: c.msg }))
-      .concat((S.ledger?.warnings || []).filter(w => !/no ticker in scope|Unrecognised label/.test(w.msg)).map(w => ({ kind: 'Master File import', msg: (w.row ? `Row ${w.row}: ` : '') + w.msg })));
+    const rows = recordChecks();
     return {
       title: 'Things that don\'t add up', file: 'llf-data-checks',
-      sub: 'Found automatically by comparing Holdings, the trade history and the unit value record. Nothing here changes any number on its own; a person needs to look.',
-      rows: uvSpikes().map(r => ({ kind: 'Unit value', msg: `${dt.long(r.d)}: ${fmt.usd(r.u)} jumps more than 10% and comes back the next month. Probably a typo, so it's left out of returns until corrected.` })).concat(rows),
+      sub: 'Found automatically by comparing the app\'s Holdings, cash and units with the myICLUB record, and the typed-in month-ends with the rebuilt ones. Nothing here changes any number on its own.',
+      rows,
       cols: [['What', r => r.kind, r => `<span class="strong">${esc(r.kind)}</span>`, 'left'], ['Detail', r => r.msg, r => `<span style="white-space:normal">${esc(r.msg)}</span>`, 'left']],
     };
   }
   return null;
+}
+
+function recordChecks() {
+  const L = S.ledger, out = [];
+  if (L?.units && Math.abs(S.units - L.units) > 0.0005)
+    out.push({ kind: 'Units outstanding', msg: `The app has ${fmt.shares(S.units)} units; the myICLUB member record adds up to ${fmt.shares(L.units)} (the 2024–2025 deposits and withdrawals are missing from the app's number). ${fundUnits() === L.units ? 'The site uses the myICLUB count.' : 'The app\'s number was saved more recently, so the site uses it.'}` });
+  if (L?.cashEnd != null && S.loaded.cash) {
+    const app = S.cashBank + S.cashBrok;
+    if (Math.abs(app - L.cashEnd) > 50) out.push({ kind: 'Cash', msg: `The app has ${fmt.usd(app)} in cash (bank ${fmt.usd(S.cashBank)} + brokerage ${fmt.usd(S.cashBrok)}); myICLUB's transactions leave ${fmt.usd(L.cashEnd)} as of ${dt.long(L.generated)}. A deposit or dividend not yet entered in one of them? The site uses the app's cash for today's value.` });
+  }
+  holdingChecks().forEach(c => out.push({ kind: c.kind === 'not-held' ? 'In myICLUB, not in Holdings' : c.kind === 'date' ? 'Different purchase dates' : c.kind === 'shares' ? 'Different share counts' : 'Not in myICLUB', msg: c.msg }));
+  for (const r of S.uv) {
+    const d = dt.fromMDY(r.d), v = rebuiltAt(d);
+    if (!(v && r.u > 0 && Math.abs(r.u / v - 1) > 0.01)) continue;
+    // Typed in using the app's old units count? (fund value ÷ 4,111 instead of ÷ myICLUB's units)
+    const fr = fundAt(d), oldU = fr && L?.units && Math.abs(S.units - fr.units) > 1 ? fr.nav / S.units : null;
+    const why = oldU && Math.abs(r.u / oldU - 1) < 0.005 ? ` That is the fund's value ÷ ${fmt.shares(S.units)} units, so it was worked out with the app's old units count.` : '';
+    out.push({ kind: 'Month-end unit value', msg: `${dt.long(d)}: typed in as ${fmt.usd(r.u)}; rebuilt from myICLUB ${fmt.usd(v)} (${fmt.pct((r.u / v - 1) * 100, 1)}).${why} The site uses the rebuilt value.` });
+  }
+  (L?.warnings || []).forEach(w => out.push({ kind: 'myICLUB record', msg: (w.pg ? `Page ${w.pg}: ` : '') + w.msg }));
+  return out;
+}
+
+// Manager action: make the app's Holdings and units match the myICLUB record.
+function syncCard() {
+  const plan = syncPlan();
+  if (!plan || !plan.changes.length) return '';
+  const edit = isUnlocked('holdings');
+  return `<div class="card-b" style="padding-top:0"><div class="note ${edit ? '' : 'warn'}" style="display:block">
+    <div class="strong" style="margin-bottom:6px">${icon('refresh-cw', 'sm')} Bring the app in line with the myICLUB record (${dt.long(S.ledger.generated)})</div>
+    <ul class="hint" style="margin:0 0 10px 18px;display:grid;gap:4px">${plan.changes.map(c => `<li>${esc(c.msg)}</li>`).join('')}</ul>
+    ${edit ? `<button class="btn primary sm" id="sync-go">${icon('check', 'sm')}Apply ${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''}</button> <span class="hint">Names, sectors, average costs and cash are left as they are.</span>`
+      : `<div class="row" style="gap:8px">${editBtn('holdings', 'Unlock to apply')}<span class="hint">Needs the holdings password.</span></div>`}
+  </div></div>`;
 }
 
 function toCSV(cols, rows) {
@@ -113,14 +199,15 @@ function downloadCSV(name, text) {
 }
 
 const HOW_ROWS = [
-  ['Fund value, today', 'Holdings (shares × latest price) + bank and brokerage cash', 'Holdings page; prices from Finnhub'],
-  ['Unit value, today', 'Fund value ÷ units outstanding', 'Units ({units}) are set on the Holdings page. If money was added or paid out without changing the units, the unit value moves for a reason that isn\'t performance'],
-  ['Returns table (1M … since 2012)', 'Change in the month-end unit value over each period, ending at today\'s live unit value', 'Unit value tab. Doesn\'t use trade dates at all, so a wrong trade date can\'t affect it'],
-  ['Performance chart, "Unit value" (default)', 'The same month-end unit value, plotted', 'The fund\'s actual record'],
+  ['Unit value history (every "Unit value" chart, the returns table)', 'Rebuilt for every trading day since May 2012 from the myICLUB Transaction Summary: the shares held that day × that day\'s closing price, plus cash, ÷ units outstanding', 'Fund record tab. It matches the typed-in month-ends to within 0.1% in almost every month (Month-ends tab)'],
+  ['Units outstanding', 'Sum of every member deposit and withdrawal in myICLUB ({units} now)', 'Members tab'],
+  ['Fund value, today', 'Holdings (shares × latest price) + bank and brokerage cash, as entered in the app', 'Holdings tab; Checks shows where the app and myICLUB differ'],
+  ['Unit value, today', 'Fund value today ÷ units outstanding', 'After the myICLUB export, each day continues from the app\'s daily snapshot (Daily snapshots tab)'],
   ['Performance chart, "Today\'s holdings"', 'Today\'s holdings, each priced back to when the current position was bought', 'A what-if. It leaves out everything sold earlier and the cash, so over long ranges it looks much better than the fund really did'],
-  ['Benchmarks (S&P 500 etc.)', 'ETF closing prices (SPY, QQQ …) on the same dates', 'Price only; dividends not included'],
-  ['Activity, realized gains, past holdings', 'The trade history (Master File) plus trades added in the app', 'Trades tab, with the Master File row for each'],
-  ['Sector returns', 'Each sector\'s current holdings, time-weighted, vs. its SPDR sector ETF', 'Current holdings only'],
+  ['Benchmarks (S&P 500, sector ETFs …)', 'Each ETF\'s own daily closing prices, from the same starting day', 'Price only; dividends not included'],
+  ['Sector debrief: a stock vs. its sector', 'The stock vs. the market\'s sector ETF (e.g. XLE + XLU), and separately the fund\'s other holdings in that sector', 'Never against a line that includes the stock itself'],
+  ['Activity, realized gains, past holdings', 'The myICLUB record (gains as myICLUB computed them) plus trades added in the app', 'Trades tab, with the myICLUB page for each'],
+  ['Price history of each stock', 'Live feed for listed stocks; archived daily closes for delisted ones (Time Warner, Celgene, …)', 'Prices tab'],
 ];
 
 VIEWS.data = {
@@ -137,7 +224,7 @@ VIEWS.data = {
       if (dataState.tab === 'how') {
         tools.innerHTML = '';
         body.innerHTML = `<div class="table-wrap"><table class="t how-t"><thead><tr><th class="left">Number or chart</th><th class="left">How it's calculated</th><th class="left">Where to check it</th></tr></thead><tbody>
-          ${HOW_ROWS.map(([a, b, c]) => `<tr><td class="left strong" style="white-space:normal;min-width:200px">${esc(a)}</td><td class="left" style="white-space:normal">${esc(b)}</td><td class="left muted" style="white-space:normal">${esc(c.replace('{units}', fmt.shares(S.units)))}</td></tr>`).join('')}
+          ${HOW_ROWS.map(([a, b, c]) => `<tr><td class="left strong" style="white-space:normal;min-width:200px">${esc(a)}</td><td class="left" style="white-space:normal">${esc(b)}</td><td class="left muted" style="white-space:normal">${esc(c.replace('{units}', fmt.shares(fundUnits())))}</td></tr>`).join('')}
           </tbody></table></div>
           <div class="chart-foot">${icon('info')}<span>Every tab here can be downloaded as a CSV and opened in Excel or Google Sheets. Nothing on this page can change the data.</span></div>`;
         return;
@@ -158,6 +245,18 @@ VIEWS.data = {
           </tbody></table></div>${rows.length > LIMIT ? `<div class="chart-foot">${icon('info')}Showing the first ${LIMIT} of ${fmt.int(rows.length)}. The CSV has all of them.</div>` : ''}`
         : `<div class="empty">${icon('circle-check')}<div>Nothing to show.</div></div>`}`;
       $('#data-csv').onclick = () => downloadCSV(T.file, toCSV(T.cols, rows));
+      if (dataState.tab === 'checks') {
+        body.insertAdjacentHTML('afterbegin', syncCard());
+        const go = $('#sync-go');
+        if (go) go.onclick = async () => {
+          const plan = syncPlan(); if (!plan) return;
+          if (!await confirmModal({ title: 'Apply the myICLUB record?', text: `${plan.changes.length} change${plan.changes.length > 1 ? 's' : ''} to Holdings${plan.unitsOff ? ' and units outstanding' : ''}. This saves to the live site.`, confirm: 'Apply' })) return;
+          const ok = await withBusy(go, () => applySync(plan));
+          if (ok) { toast('Holdings and units now match myICLUB'); saveSnapshot(); renderRail(); draw(); } else toast(saveError(), 'err', 5000);
+        };
+        const eb = body.querySelector('[data-edit]');
+        if (eb) eb.onclick = async () => { if (await unlockModal('holdings', 'Holdings')) draw(); };
+      }
       const qi = $('#data-q');
       if (qi) qi.oninput = debounce(() => { dataState.q = qi.value; draw(); const n = $('#data-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 200);
     };

@@ -49,10 +49,10 @@ This reads and writes the live data.
 | `Lion/public/js/ui.js` | Shared UI: toasts, modals, popovers, lock screen, sortable tables, and `chartCard()`, the full chart panel with range/compare/axis/table controls. |
 | `Lion/public/js/views/*.js` | One file per page. Each registers itself in `VIEWS`. (`debrief.js` = Sector debrief.) |
 | `Lion/public/js/app.js` | Routing (`#/performance`, `#/stock/AAPL` …), the left navigation rail, theme, ⌘K search, boot and background refresh. |
-| `Lion/public/data/ledger.json` | The fund's full trade history 2012→, generated from the Master File. Don't hand-edit. |
+| `Lion/public/data/` | Built from the myICLUB Transaction Summary by `Lion/scripts/myiclub/` (don't hand-edit): `ledger.json` (every trade, dividend, split and member deposit/withdrawal since 2012), `fund.json` (the fund rebuilt for every trading day), `prices/` (delisted stocks' daily closes). |
 | `Lion/src/worker.js` | The Worker: routes `/api/*` to `src/routes/*.js`, runs the daily NAV snapshot (cron). |
 | `Lion/src/lib/` | Auth tokens, Redis client, holdings diff, transaction validation (all unit-tested in `Lion/test/`). |
-| `Lion/scripts/` | Developer tools (ledger import, preview server, fixture builder, CI deploy). Not served: only `public/` is. |
+| `Lion/scripts/` | Developer tools (`myiclub/` rebuild, preview server, fixture builder, CI deploy). Not served: only `public/` is. |
 | `.github/workflows/` | Tests, deploy, live-site verification, and repair tools (restore holdings, rebuild NAV days). |
 
 ### Pages
@@ -67,7 +67,7 @@ This reads and writes the live data.
 | Activity | `#/activity` | Everyone: every trade since 2012, realized gains by year, past holdings, data-quality notes |
 | Holdings | `#/holdings` | Managers (password): Add transaction, edit positions, cash and units |
 | Weightings | `#/weightings` | Everyone can view sector targets vs actual vs S&P, with $ to rebalance. Editing needs the weightings password. A target can be blank; "Clear all targets" blanks them all, and the site then shows actual vs. S&P only |
-| Data | `#/data` | Everyone: the raw numbers behind every chart (unit value record, daily snapshots, every trade with its Master File row, holdings vs. trade history, data checks), each downloadable as CSV. Read-only |
+| Data | `#/data` | Everyone: the raw numbers behind every chart (the rebuilt daily record, typed-in month-ends next to the rebuilt ones, member deposits and withdrawals, daily snapshots, every trade with its myICLUB page, where each price history comes from, holdings vs. myICLUB, data checks), each downloadable as CSV. Read-only, except that a manager can apply the myICLUB record to Holdings and units from Checks |
 | Unit Value | `#/unitvalue` | Everyone can view the official month-end unit value record (flags missing months and likely typos). Adding or correcting months needs the holdings password |
 
 Keyboard: `⌘K` or `/` search, `1`–`9` switch pages, `[` collapse the nav. On Sector debrief: `↑`/`↓` (or `K`/`J`) stocks, `←`/`→` sectors.
@@ -95,35 +95,44 @@ Worker secrets (set in Cloudflare, never in the repo): `HOLDINGS_PWD`,
 `WEIGHTINGS_PWD`, `FINNHUB_KEY`, `KV_REST_API_URL` / `KV_REST_API_TOKEN` (or
 the `LION_` prefixed versions), `SESSION_SECRET` (recommended).
 
-## Updating the trade history from the Master File
+## Updating the history from myICLUB
 
-The Activity page, realized gains, past holdings and chart trade markers come
-from the fund's "LLF Activity - Master File.xlsx" spreadsheet.
+The unit value history, Activity, realized gains, past holdings and chart
+trade markers all come from the myICLUB **Transaction Summary** export. To
+update after new transactions, export a new PDF covering May 2012 to today
+and follow `Lion/scripts/myiclub/README.md`. In short:
 
 ```bash
-pip install openpyxl
-python3 Lion/scripts/import_ledger.py "path/to/LLF Activity - Master File.xlsx"
+MYICLUB_DATE=<date on the PDF> bash Lion/scripts/myiclub/run.sh "Transaction Summary.pdf" /tmp/llf-work
 ```
 
-That rewrites `Lion/public/data/ledger.json`. Read the warnings it prints
-(rows it couldn't classify, missing dates or prices, open positions that don't
-match the sheet's own Total rows). Fix those in the spreadsheet if you can,
-re-run, then commit `ledger.json` and deploy. The same warnings are shown to
-everyone on the Activity page, so gaps are never hidden.
+Then commit `Lion/public/data/` and deploy. Anything that doesn't add up (in
+the PDF itself, or between myICLUB and the app's Holdings, cash, units or
+typed-in month-ends) is listed on **Data → Checks**. A manager can bring
+Holdings and units in line with myICLUB from there in one step.
 
 Trades recorded with **Holdings → Add transaction** are stored separately in
-Redis (`/api/transactions`) and shown alongside the imported history, so
-re-importing never wipes them. If the Master File later includes a trade that
-was also recorded in the app, delete the app copy from the Holdings page.
+Redis (`/api/transactions`) and shown alongside the myICLUB history, so a new
+export never wipes them. Once a new export includes a trade that was also
+recorded in the app, delete the app copy from the Holdings page.
 
 ## How the numbers work (worth knowing before changing them)
 
-- **Fund performance** = the hand-recorded month-end unit value
-  (`/api/unitvalue`). It's the only series that includes cash, fees and every
-  past holding, so it's what the returns table, "Since 2012" and every
-  performance chart use by default. A month that jumps more than 10% and
-  comes straight back (Oct 2025, $67.88) is treated as a likely typo: left
-  out of returns and charts, and flagged on Unit Value and Data until fixed.
+- **Fund performance** = the unit value **rebuilt for every trading day
+  since May 2012** from the myICLUB record: the shares held that day (every
+  buy, sale, reinvested dividend and split) × that day's close, plus cash,
+  ÷ units outstanding (every member deposit and withdrawal). It includes
+  cash, fees and every past holding, so the returns table, "Since 2012" and
+  every performance chart use it. It matches the spreadsheet's month-ends
+  to a median 0.02%. Where a typed-in month-end differs by more than 1%
+  (Oct 2025 $67.88 vs. $59.40 rebuilt, for example), the rebuilt value is
+  used and the month is listed on Data → Checks.
+- **After the myICLUB export date** the line continues from the daily
+  snapshots, chained by their day-to-day change (`chainNav()`), and ends at
+  today's live value.
+- **Units outstanding** = myICLUB's member record (3,869.487092 as of
+  12/7/2026), unless a manager has saved a units count on Holdings since that
+  export (for a deposit recorded after it).
 - **Returns table** shows the total return for each period and, for periods
   over a year, the compounded rate per year under it.
 - **"Today's holdings (what-if)"** re-prices the current portfolio back in
@@ -178,6 +187,11 @@ was also recorded in the app, delete the app copy from the Holdings page.
   previous close is the starting point, so % change matches the day change
   elsewhere. These prices are never kept: Redis copies expire within a day.
   The unit value (monthly) has no 1D/1W view.
-- **"Dividend reinvestment"** in Activity is a heuristic: a buy under $100
-  into a position that's already open. The ledger records DRIP purchases as
-  ordinary buys.
+- **Dividends** come from myICLUB as recorded: reinvested ones add shares
+  (marked "reinvested" in Activity), cash ones add cash. Chart markers and the
+  Trades tab show the shares and price as traded. Markers also give the
+  split-adjusted equivalent, because charts are drawn split-adjusted.
+- **Sector debrief**: a stock is compared with the market's sector ETF
+  (blended equally when a sector maps to two, e.g. XLE + XLU) and,
+  separately, with the fund's *other* holdings in that sector. Never with a
+  line that includes the stock itself: that line would just track the stock.

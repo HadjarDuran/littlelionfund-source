@@ -5,7 +5,7 @@ import { json } from '../lib/http.js';
 
 // Trades recorded in the app (Holdings → "Add transaction") AFTER the Master
 // File import. The imported history itself is a static file
-// (public/data/ledger.json, built by scripts/import_ledger.py) so it can't be
+// (public/data/ledger.json, built from myICLUB by scripts/myiclub/) so it can't be
 // edited or lost from here; the app shows both together.
 //
 // GET  → [{ id, d, t, type: 'buy'|'sell', sh, px, fee, amt, basis?, gain?, at }]

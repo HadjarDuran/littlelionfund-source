@@ -23,7 +23,7 @@ VIEWS.dashboard = {
                 <div class="hero-chg">${t.priced ? chgPill(t.day, `${fmt.usd(Math.abs(t.day))} (${fmt.pct(t.dayPct)})`) + '<span class="muted" style="font-weight:500">today</span>' : '<span class="muted">Waiting for prices…</span>'}</div>
               </div>
               <div class="row wrap" style="gap:28px;padding-top:6px">
-                <div><div class="kpi-label">${icon('coins', 'sm')}Unit value</div><div class="kpi-value tabular" style="font-size:20px">${cu(t.unit)}</div><div class="kpi-foot">${fmt.shares(S.units)} units</div></div>
+                <div><div class="kpi-label">${icon('coins', 'sm')}Unit value</div><div class="kpi-value tabular" style="font-size:20px">${cu(t.unit)}</div><div class="kpi-foot">${fmt.shares(fundUnits())} units</div></div>
                 ${fundItd != null ? `<div><div class="kpi-label">${icon('trending-up', 'sm')}Since ${fs[0].d.slice(0, 4)}</div><div class="kpi-value tabular ${signCls(fundItd)}" style="font-size:20px">${cu(fundItd, 'pct', 1)}</div><div class="kpi-foot">${fmt.pct(annualize(fundItd, fs[0].d, fs[fs.length - 1].d), 1)} / yr</div></div>` : ''}
               </div>
             </div>
@@ -106,7 +106,7 @@ function drawPositions() {
     <div class="table-wrap"><table class="t"><thead><tr>${cols.map(([l, k, c]) => thSort(l, k, posSort, c || '')).join('')}</tr></thead><tbody>${body}</tbody>
     <tfoot><tr><td class="left">Equity total</td><td colspan="2"></td><td class="muted" style="font-weight:600">${fmt.usd(t.cost)} cost</td><td></td><td>${fmt.usd(t.equity)}</td><td class="${signCls(t.pnl)}">${fmt.usdSigned(t.pnl)}<div style="font-size:11.5px;opacity:.85">${fmt.pct(t.pnlPct)}</div></td><td>100%</td><td colspan="2"></td></tr>
     <tr><td class="left muted" style="font-weight:600">Cash · bank + brokerage</td><td colspan="4"></td><td class="muted" style="font-weight:600">${fmt.usd(t.cash)}</td><td colspan="4"></td></tr>
-    <tr><td class="left">Market value of portfolio</td><td colspan="4"></td><td>${fmt.usd(t.total)}</td><td colspan="4" class="muted" style="text-align:left;font-weight:600">${fmt.usd(t.unit)} per unit · ${fmt.shares(S.units)} units</td></tr></tfoot></table></div>`;
+    <tr><td class="left">Market value of portfolio</td><td colspan="4"></td><td>${fmt.usd(t.total)}</td><td colspan="4" class="muted" style="text-align:left;font-weight:600">${fmt.usd(t.unit)} per unit · ${fmt.shares(fundUnits())} units</td></tr></tfoot></table></div>`;
   wireSort(host, posSort, () => { store.set('llf_pos_sort', posSort); drawPositions(); });
   onSeg(host, 'pgroup', v => { posGrouped = v === '1'; store.set('llf_pos_grouped', posGrouped); drawPositions(); });
   $$('tr[data-t]', host).forEach(r => r.onclick = () => go('stock/' + r.dataset.t));
@@ -174,14 +174,14 @@ function drawMovers(k = 3) {
 }
 
 function txnLine(x) {
-  const verb = x.type === 'buy' ? (x.drip ? 'Reinvested in' : 'Bought') : x.type === 'sell' ? 'Sold' : x.type === 'split' ? 'Stock split' : x.type === 'spinoff' ? 'Spinoff' : 'Note';
-  const ic = x.type === 'buy' ? (x.drip ? 'rotate-ccw' : 'arrow-down-to-line') : x.type === 'sell' ? 'arrow-up-from-line' : x.type === 'split' ? 'split' : 'info';
+  const verb = x.type === 'buy' ? (x.drip ? 'Reinvested in' : 'Bought') : x.type === 'sell' ? 'Sold' : x.type === 'split' ? 'Stock split' : x.type === 'spinoff' ? 'Spinoff' : x.type === 'merger' ? 'Merger' : x.type === 'dividend' ? 'Dividend' : 'Note';
+  const ic = x.type === 'buy' ? (x.drip ? 'rotate-ccw' : 'arrow-down-to-line') : x.type === 'sell' ? 'arrow-up-from-line' : x.type === 'split' ? 'split' : x.type === 'dividend' ? 'coins' : x.type === 'merger' ? 'git-compare' : 'info';
   const cls = x.type === 'buy' ? 'buy' : x.type === 'sell' ? 'sell' : 'ev';
   const title = x.type === 'buy' || x.type === 'sell' ? `${verb} ${fmt.shares(x.sh)} ${x.t}` : `${verb} · ${x.t || ''}`;
   const sub = [x.d ? dt.long(x.d) : null, x.px ? '@ ' + fmt.usd(x.px) : null, x.memo && x.type !== 'buy' ? x.memo : null, x.src === 'app' ? 'recorded in app' : null].filter(Boolean).join(' · ');
   const end = x.type === 'sell'
     ? `<div class="strong tabular">${x.amt != null ? fmt.usd(x.amt) : '—'}</div>${x.gain != null ? `<div class="li-sub ${signCls(x.gain)}">${fmt.usdSigned(x.gain)}</div>` : '<div class="li-sub">price not recorded</div>'}`
-    : x.type === 'buy' ? `<div class="strong tabular">${x.amt != null ? fmt.usd(x.amt) : '—'}</div>` : '';
+    : x.type === 'buy' || x.type === 'dividend' ? `<div class="strong tabular ${x.type === 'dividend' && x.amt < 0 ? 'neg' : ''}">${x.amt != null ? fmt.usd(x.amt) : '—'}</div>` : '';
   return `<a class="li click" href="#/stock/${encodeURIComponent(x.t || '')}" style="color:inherit"><span class="ic-circle ${cls}">${icon(ic, 'sm')}</span>
     <div class="li-main"><div class="li-title"></div><div class="li-sub"></div></div><div class="li-end">${end}</div></a>`;
 }
@@ -189,7 +189,7 @@ function txnLine(x) {
 function fillTxnText(host, list) {
   $$('.li', host).forEach((li, i) => {
     const x = list[i]; if (!x) return;
-    const verb = x.type === 'buy' ? (x.drip ? 'Dividend reinvested ·' : 'Bought') : x.type === 'sell' ? 'Sold' : x.type === 'split' ? 'Stock split ·' : x.type === 'spinoff' ? 'Spinoff ·' : 'Note ·';
+    const verb = x.type === 'buy' ? (x.drip ? (x.memo && !/^Dividend/.test(x.memo) ? x.memo + ' ·' : 'Dividend reinvested ·') : 'Bought') : x.type === 'sell' ? 'Sold' : x.type === 'split' ? 'Stock split ·' : x.type === 'spinoff' ? 'Spinoff ·' : x.type === 'merger' ? 'Merger ·' : x.type === 'dividend' ? (x.amt < 0 ? 'Tax withheld ·' : 'Dividend ·') : 'Note ·';
     li.querySelector('.li-title').textContent = `${verb} ${x.t || ''}${x.ratio ? ' ' + x.ratio : ''}`;
     const qty = x.sh != null && (x.type === 'buy' || x.type === 'sell') ? `${fmt.shares(x.sh)} sh${x.px ? ' @ ' + fmt.usd(x.px) : ''}` : null;
     li.querySelector('.li-main .li-sub').textContent = [x.d ? dt.long(x.d) : 'Undated', qty, x.type !== 'buy' && x.type !== 'sell' && x.memo ? x.memo : null, x.est ? 'date estimated' : null, x.src === 'app' ? 'recorded in app' : null].filter(Boolean).join(' · ');

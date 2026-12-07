@@ -50,8 +50,19 @@ const DEFAULT_UNITS = 4111.03;
 // target ticks, drift or rebalancing amounts.
 const targetOf = w => (w && w.p != null && w.p !== '' && isFinite(+w.p) ? +w.p : null);
 const targetsSet = () => (S.weightings || []).some(w => targetOf(w) != null);
+// Units outstanding. The myICLUB member record (deposits and withdrawals,
+// with the units each one bought or redeemed) is the official count, so it
+// wins over the number saved in the app, unless the app's number was saved
+// after that record was exported (e.g. a new deposit entered since).
+function fundUnits() {
+  const L = S.ledger;
+  if (L && L.units > 0 && !(S.unitsAsOf && S.unitsAsOf > L.generated)) return L.units;
+  return S.units;
+}
+const unitsSource = () => (fundUnits() === S.units && !(S.ledger?.units === S.units) ? 'app' : 'myICLUB');
 const S = {
-  hold: [], cashBank: 0, cashBrok: 0, units: DEFAULT_UNITS, weightings: [], uv: [],
+  hold: [], cashBank: 0, cashBrok: 0, units: DEFAULT_UNITS, unitsAsOf: null, weightings: [], uv: [],
+  fundDaily: null, navDaily: [],
   prices: {}, hist: {}, histErr: {}, ledger: null, added: [],
   auth: { holdings: null, weightings: null },
   lastUpdate: null, offline: false, loadingHist: false,
@@ -86,18 +97,22 @@ async function parallelLimit(items, limit, fn) {
 // Core fund records: small, fast, needed before anything can render.
 async function loadCore() {
   const get = (u, fb) => fetchJSON(u).catch(e => { console.warn(e); S.offline = true; return fb; });
-  const [hold, cash, w, uv, units, added, ledger] = await Promise.all([
+  const [hold, cash, w, uv, units, added, ledger, fund, nav] = await Promise.all([
     get('/api/holdings', null), get('/api/cash', null), get('/api/weightings', null),
     get('/api/unitvalue', null), get('/api/units', null), get('/api/transactions', null),
     S.ledger ? Promise.resolve(S.ledger) : fetchJSON('/data/ledger.json', { cache: 'default' }).catch(() => null),
+    S.fundDaily ? Promise.resolve(null) : fetchJSON('/data/fund.json', { cache: 'default' }).catch(() => null),
+    fetchJSON('/api/nav-history').catch(() => null),
   ]);
   if (Array.isArray(hold)) { S.hold = hold; S.loaded.holdings = true; }
   if (cash && typeof cash === 'object' && !cash.error) { S.cashBank = +cash.bank || 0; S.cashBrok = +cash.brokerage || 0; S.loaded.cash = true; }
   if (Array.isArray(w)) { S.weightings = w; S.loaded.weightings = true; }
   if (Array.isArray(uv)) { if (uv.length) S.uv = uv; S.loaded.unitvalue = true; }
-  if (units && units.units > 0) { S.units = units.units; S.loaded.units = true; }
+  if (units && units.units > 0) { S.units = units.units; S.unitsAsOf = units.asOf || null; S.loaded.units = true; }
   if (Array.isArray(added)) S.added = added;
   if (ledger && Array.isArray(ledger.txns)) S.ledger = ledger;
+  if (fund && Array.isArray(fund.rows)) S.fundDaily = fund;
+  if (Array.isArray(nav)) S.navDaily = nav.filter(r => r && r.date && r.totalEquity > 0 && r.unitValue > 0).sort((a, b) => a.date.localeCompare(b.date));
   invalidate();
 }
 
@@ -120,17 +135,28 @@ const _histInflight = {};
 function getHist(t) {
   t = TICKER_ALIASES[t] || t;
   if (S.hist[t]) return Promise.resolve(S.hist[t]);
-  if (S.histErr[t]) return Promise.resolve(null); // don't hammer a ticker with no data
+  // Don't hammer a ticker with no data, but do try again after a minute: a
+  // slow first load must not leave a benchmark blank for the whole visit.
+  if (S.histErr[t] && Date.now() - S.histErr[t] < 60000) return Promise.resolve(null);
   if (_histInflight[t]) return _histInflight[t];
-  return (_histInflight[t] = fetchJSON(`/api/hist?ticker=${encodeURIComponent(t)}`, { timeout: 20000, cache: 'default' })
+  // Delisted stocks (and old symbols that now belong to another company)
+  // can't come from the live feed: their history ships with the site.
+  const stat = `/data/prices/${encodeURIComponent(t)}.json`;
+  const live = `/api/hist?ticker=${encodeURIComponent(t)}`;
+  const ok = d => Array.isArray(d) && d.length > 5;
+  const first = staticPrices(t) ? stat : live;
+  return (_histInflight[t] = fetchJSON(first, { timeout: 20000, cache: 'default' })
+    .catch(() => null)
+    .then(d => (ok(d) || first === stat ? d : fetchJSON(stat, { cache: 'default' }).catch(() => null)))
     .then(d => {
-      if (Array.isArray(d) && d.length > 5) { S.hist[t] = d; invalidate(true); return d; }
-      S.histErr[t] = true; return null;
+      if (ok(d)) { S.hist[t] = d; invalidate(true); return d; }
+      S.histErr[t] = Date.now(); return null;
     })
-    .catch(() => { S.histErr[t] = true; return null; })
     .finally(() => { delete _histInflight[t]; }));
 }
 const histOf = t => S.hist[TICKER_ALIASES[t] || t] || null;
+const staticPrices = t => !!S.ledger?.priceSources?.[t]?.static;
+const priceSource = t => S.ledger?.priceSources?.[TICKER_ALIASES[t] || t] || null;
 
 async function loadAllHist(onProgress) {
   S.loadingHist = true;
@@ -167,7 +193,7 @@ const api = {
   lastError: null,
   saveHoldings: () => post('/api/holdings', 'holdings', S.hold, 'holdings'),
   saveCash: () => post('/api/cash', 'holdings', { bank: S.cashBank, brokerage: S.cashBrok }, 'cash'),
-  saveUnits: () => post('/api/units', 'holdings', { units: S.units }, 'units'),
+  saveUnits: () => post('/api/units', 'holdings', { units: S.units, asOf: S.unitsAsOf || dt.today() }, 'units'),
   saveUV: () => post('/api/unitvalue', 'holdings', S.uv, 'unitvalue'),
   saveWeightings: () => post('/api/weightings', 'weightings', S.weightings.map(({ s, p, sp }) => ({ s, p, sp })), 'weightings'),
   addTxn: txn => post('/api/transactions', 'holdings', { action: 'add', txn }),
@@ -189,13 +215,13 @@ function lockAll() { S.auth = { holdings: null, weightings: null }; persistAuth(
 // ---- instant repaint cache: last good state, so a reload paints at once ----
 const SNAP_KEY = 'llf_snapshot_v2';
 function saveSnapshot() {
-  store.set(SNAP_KEY, { ts: Date.now(), hold: S.hold, cashBank: S.cashBank, cashBrok: S.cashBrok, units: S.units,
+  store.set(SNAP_KEY, { ts: Date.now(), hold: S.hold, cashBank: S.cashBank, cashBrok: S.cashBrok, units: S.units, unitsAsOf: S.unitsAsOf,
     weightings: S.weightings, uv: S.uv, prices: S.prices, added: S.added });
 }
 function loadSnapshot() {
   const s = store.get(SNAP_KEY);
   if (!s || Date.now() - s.ts > 24 * 3600 * 1000) return false;
-  Object.assign(S, { hold: s.hold || [], cashBank: s.cashBank || 0, cashBrok: s.cashBrok || 0, units: s.units || DEFAULT_UNITS,
+  Object.assign(S, { hold: s.hold || [], cashBank: s.cashBank || 0, cashBrok: s.cashBrok || 0, units: s.units || DEFAULT_UNITS, unitsAsOf: s.unitsAsOf || null,
     weightings: s.weightings || [], uv: s.uv || [], prices: s.prices || {}, added: s.added || [] });
   S.lastUpdate = new Date(s.ts);
   invalidate();
@@ -258,7 +284,7 @@ function totals() {
     const total = equity + cash;
     return {
       equity, cost, cash, total, pnl: equity - cost, pnlPct: cost ? (equity - cost) / cost * 100 : 0,
-      day, dayPct: prevEquity ? day / (prevEquity + cash) * 100 : 0, unit: S.units ? total / S.units : 0,
+      day, dayPct: prevEquity ? day / (prevEquity + cash) * 100 : 0, unit: fundUnits() ? total / fundUnits() : 0, units: fundUnits(),
       priced: pos.filter(p => p.hasPrice).length, count: pos.length,
     };
   });
@@ -282,18 +308,29 @@ function allTxns() {
     const base = (S.ledger?.txns || []).map(x => ({ ...x, src: 'ledger' }));
     const added = (S.added || []).map(x => ({ ...x, src: 'app' }));
     const all = base.concat(added);
-    // Small periodic buys after a position is open are almost always
-    // reinvested dividends (the ledger records DRIP as ordinary buys).
-    const seen = new Set();
-    all.sort((a, b) => (a.d || '').localeCompare(b.d || '') || String(a.id).localeCompare(String(b.id)));
-    for (const x of all) {
-      if (x.type === 'buy') {
-        if (seen.has(x.t) && (x.amt || 0) < 100) x.drip = true;
-        seen.add(x.t);
-      }
-    }
+    // Reinvested dividends are marked in the myICLUB record itself (drip).
+    all.sort((a, b) => (a.d || '').localeCompare(b.d || '') || (+a.id || 0) - (+b.id || 0));
     return all.reverse(); // newest first
   });
+}
+// How many of today's shares one share bought on date d became, from the
+// split records (AAPL bought in 2012 = 28 shares today after 7:1 and 4:1).
+// Price charts are split-adjusted; trades are recorded as they happened.
+function splitFactorAfter(t, d) {
+  let f = 1;
+  for (const x of S.ledger?.txns || []) {
+    if (x.type !== 'split' || x.t !== t || !(x.d > d) || !x.ratio) continue;
+    const [a, b] = String(x.ratio).split(':').map(Number);
+    if (a > 0 && b > 0) f *= a / b;
+  }
+  return f;
+}
+// "Bought 6.24 sh @ $578.63 (= 174.66 sh @ $20.66 split-adjusted)"
+function tradeText(x) {
+  const verb = x.type === 'buy' ? (x.drip ? 'Reinvested' : 'Bought') : 'Sold';
+  const f = splitFactorAfter(TICKER_ALIASES[x.t] || x.t, x.d);
+  const adj = f !== 1 && x.px ? ` (= ${fmt.shares(x.sh * f)} sh @ ${fmt.usd(x.px / f)} split-adjusted)` : '';
+  return `${verb} ${fmt.shares(x.sh)} sh${x.px ? ' @ ' + fmt.usd(x.px) : ''}${adj}`;
 }
 function txnsFor(t) { return allTxns().filter(x => x.t === t || TICKER_ALIASES[x.t] === t); }
 
@@ -335,6 +372,7 @@ function pastAll() {
       if (x.d && x.d > o.last) o.last = x.d;
       if (x.type === 'buy') { o.invested += x.amt || 0; o.buys++; }
       if (x.type === 'sell') { o.proceeds += x.amt || 0; o.gain += x.gain || 0; o.sells++; if (x.noPx) o.missing = true; }
+      if (x.type === 'merger' && x.sh < 0) o.sells++; // shares converted away in a merger count as closing it
     }
     return Object.values(m).filter(o => o.buys || o.sells).map(o => ({ ...o, ret: o.invested ? o.gain / o.invested * 100 : null }))
       .sort((a, b) => b.last.localeCompare(a.last));
@@ -351,10 +389,20 @@ function ledgerPositions() {
     const list = [...allTxns()].reverse(); // oldest first
     for (const x of list) {
       const t = TICKER_ALIASES[x.t] || x.t;
-      if (!t || (x.type !== 'buy' && x.type !== 'sell')) continue;
+      if (!t) continue;
+      // Splits, spinoffs and mergers change the share count (x.sh = shares added or removed).
+      if (x.type === 'split' || x.type === 'spinoff' || x.type === 'merger') {
+        if (!x.sh) continue;
+        const o = m[t] || (m[t] = { t, open: 0, since: null, lastBuy: null, buys: 0, sells: 0 });
+        if (o.open <= 0.0001 && x.sh > 0 && x.type !== 'split') { o.since = x.d; o.buys++; }
+        o.open = Math.max(0, o.open + x.sh);
+        continue;
+      }
+      if (x.type !== 'buy' && x.type !== 'sell') continue;
       const o = m[t] || (m[t] = { t, open: 0, since: null, lastBuy: null, buys: 0, sells: 0 });
+      if (x.type === 'buy' && x.drip) { o.open += x.sh || 0; continue; } // reinvested dividend
       if (x.type === 'buy') {
-        if (o.open <= 0.0001 || !o.since) o.since = x.d;
+        if (o.open <= 0.05 || !o.since) o.since = x.d;
         o.open += x.sh || 0; o.lastBuy = x.d; o.buys++;
       } else {
         const before = o.open;
@@ -378,20 +426,60 @@ function holdingChecks() {
       const recent = o.last >= dt.addMonths(dt.today(), -24);
       out.push({ t: o.t, kind: 'not-held', recent, d: o.last,
         msg: `${o.t}: bought ${dt.long(o.last)} (${fmt.usd(o.invested, 0)}), no sale on record, but not in current Holdings.` +
-          (recent ? ' If the fund still owns it, add it on the Holdings page; if it was sold, the sale is missing from the Master File.' : ' Probably sold, merged or spun off without a sale row in the Master File.') });
+          (recent ? ' If the fund still owns it, add it on the Holdings page (or use Sync on this page); if it was sold, the sale is missing from myICLUB.' : ' Probably sold, merged or spun off without a sale in myICLUB.') });
     }
     for (const h of S.hold) {
       const o = lp[TICKER_ALIASES[h.t] || h.t];
-      if (!o || !o.buys) { out.push({ t: h.t, kind: 'no-trades', msg: `${h.t}: in current Holdings but there's no purchase of it in the trade history.` }); continue; }
+      if (!o || !o.buys) { out.push({ t: h.t, kind: 'no-trades', msg: `${h.t}: in current Holdings but there's no purchase of it in myICLUB.` }); continue; }
       if (Math.abs(o.open - h.sh) > Math.max(0.02, h.sh * 0.01))
         out.push({ t: h.t, kind: 'shares',
-          msg: `${h.t}: Holdings has ${fmt.shares(h.sh)} shares; the trade history adds up to ${fmt.shares(o.open)}. Holdings is used for values; a buy or sale is probably missing from one of them.` });
+          msg: `${h.t}: Holdings has ${fmt.shares(h.sh)} shares; myICLUB adds up to ${fmt.shares(o.open)}. Holdings is used for today's value; Sync on this page fixes it.` });
       else if (h.d && o.since && Math.abs(dt.days(h.d, o.since)) > 31)
         out.push({ t: h.t, kind: 'date', d: o.since,
-          msg: `${h.t}: Holdings says purchased ${dt.long(h.d)}; the trade history says the current position was bought ${dt.long(o.since)}. Charts use the trade-history date.` });
+          msg: `${h.t}: Holdings says purchased ${dt.long(h.d)}; myICLUB says the current position was bought ${dt.long(o.since)}. Charts use the myICLUB date.` });
     }
     return out;
   });
+}
+// What would change to bring the app's Holdings and unit count in line with
+// the myICLUB record (positions as of the export). Shares only: names,
+// sectors and average costs typed in the app are kept. A stock the app
+// doesn't have yet is added with its cost from the record; one the record
+// shows as sold out is removed. Applied only by a manager (Data → Checks).
+const NEW_HOLDING_SECTOR = { RKLB: 'Industrials' };
+function syncPlan() {
+  const L = S.ledger;
+  if (!L?.positions || !S.loaded.holdings) return null;
+  const pos = L.positions, lp = ledgerPositions();
+  const changes = [], next = [];
+  for (const h of S.hold) {
+    const t = TICKER_ALIASES[h.t] || h.t, sh = pos[t];
+    if (sh == null) { changes.push({ t: h.t, kind: 'remove', msg: `Remove ${h.t} (${fmt.shares(h.sh)} sh in the app): myICLUB shows it sold.` }); continue; }
+    if (Math.abs(sh - h.sh) > 0.00005) changes.push({ t: h.t, kind: 'shares', msg: `${h.t}: ${fmt.shares(h.sh)} → ${fmt.shares(sh)} shares` });
+    next.push({ ...h, sh });
+  }
+  for (const [t, sh] of Object.entries(pos)) {
+    if (S.hold.some(h => (TICKER_ALIASES[h.t] || h.t) === t)) continue;
+    const since = lp[t]?.since || null;
+    const cost = (L.txns || []).filter(x => x.t === t && x.type === 'buy' && (!since || x.d >= since)).reduce((a, x) => a + (x.amt || 0), 0);
+    const h = { t, n: (L.securities?.[t]?.name || t).replace(/\s+(Inc|Corp|Co|Ltd|USA Inc)\.?$/i, ''), sh, ac: +(cost / sh).toFixed(4), s: NEW_HOLDING_SECTOR[t] || 'Industrials', d: since };
+    next.push(h);
+    changes.push({ t, kind: 'add', msg: `Add ${t}: ${fmt.shares(sh)} sh, avg cost ${fmt.usd(h.ac)}, bought ${since ? dt.long(since) : '—'} (sector: ${h.s}; change it on Holdings if needed)` });
+  }
+  const unitsOff = Math.abs((S.units || 0) - L.units) > 0.0005;
+  if (unitsOff) changes.push({ kind: 'units', msg: `Units outstanding: ${fmt.shares(S.units)} → ${fmt.shares(L.units)} (sum of every deposit and withdrawal in myICLUB)` });
+  return { changes, next, units: L.units, unitsOff };
+}
+async function applySync(plan) {
+  const prev = { hold: S.hold, units: S.units, asOf: S.unitsAsOf };
+  S.hold = plan.next; invalidate();
+  if (!await api.saveHoldings()) { S.hold = prev.hold; invalidate(); return false; }
+  if (plan.unitsOff) {
+    S.units = plan.units; S.unitsAsOf = dt.today(); invalidate();
+    // Holdings are already saved; only the units roll back.
+    if (!await api.saveUnits()) { S.units = prev.units; S.unitsAsOf = prev.asOf; invalidate(); return false; }
+  }
+  return true;
 }
 // The date the current position started: trade history first, Holdings' own
 // date as the fallback.
@@ -432,10 +520,29 @@ function uvSpikes() {
 function fundSeries() {
   return memo('fund', () => {
     const today = dt.today();
-    const skip = new Set(uvSpikes().map(r => r.d));
-    const s = S.uv.map(r => ({ d: dt.fromMDY(r.d), v: r.u })).filter(p => p.v > 0 && !skip.has(p.d))
-      .map(p => (p.d > today ? { ...p, d: today } : p)).sort((a, b) => a.d.localeCompare(b.d));
     const t = totals();
+    let s;
+    if (S.fundDaily?.rows?.length) {
+      // Daily unit value rebuilt from the myICLUB transaction record (every
+      // trade, dividend, deposit and withdrawal since May 2012, valued at each
+      // day's closing prices). Checked against the recorded month-ends.
+      s = S.fundDaily.rows.map(r => ({ d: r[0], v: r[1] }));
+      // After that record ends, continue with the app's own daily snapshots,
+      // chained by their day-to-day change (see chainNav) so a difference in
+      // cash or unit count between the two records can't show up as a jump.
+      const tail = chainNav(s[s.length - 1]);
+      s = s.concat(tail);
+      const last = s[s.length - 1];
+      const anchorNav = S.navDaily.length ? S.navDaily[S.navDaily.length - 1] : null;
+      if (t.count && t.priced === t.count && t.total > 0 && anchorNav && last.d < today && anchorNav.date === (tail.length ? tail[tail.length - 1].d : last.d)) {
+        s.push({ d: today, v: +(last.v * t.total / anchorNav.totalEquity).toFixed(4), live: true });
+      }
+      return s;
+    }
+    // Fallback (static record not loaded): the hand-recorded month-ends.
+    const skip = new Set(uvSpikes().map(r => r.d));
+    s = S.uv.map(r => ({ d: dt.fromMDY(r.d), v: r.u })).filter(p => p.v > 0 && !skip.has(p.d))
+      .map(p => (p.d > today ? { ...p, d: today } : p)).sort((a, b) => a.d.localeCompare(b.d));
     if (s.length && t.count && t.priced === t.count && t.unit > 0) {
       const last = s[s.length - 1];
       if (last.d < today) s.push({ d: today, v: +t.unit.toFixed(4), live: true });
@@ -443,6 +550,38 @@ function fundSeries() {
     }
     return s;
   });
+}
+// Daily snapshots after `anchor` (the last day of the rebuilt record), as unit
+// values continuing from it. Each day moves by the snapshot's own unit value
+// change. On a day the unit count changes by a lot (a correction of the count,
+// not a deposit) the move is taken from total value instead.
+// The rebuilt daily unit value on a date (or the last trading day before it).
+// The rebuilt record's row for a day (the latest trading day on or before it):
+// {d, uv, nav, cash, units}. Null outside the record.
+function fundAt(iso) {
+  const rows = S.fundDaily?.rows; if (!rows?.length || iso < rows[0][0] || dt.days(rows[rows.length - 1][0], iso) > 5) return null;
+  let lo = 0, hi = rows.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (rows[m][0] <= iso) lo = m; else hi = m - 1; }
+  const r = rows[lo]; return { d: r[0], uv: r[1], nav: r[2], cash: r[3], units: r[4] };
+}
+const rebuiltAt = iso => fundAt(iso)?.uv ?? null;
+function chainNav(anchor) {
+  const nav = S.navDaily;
+  // Start from the snapshot on the record's last day (or the latest one in the
+  // few days before it, if that day's snapshot is missing).
+  let i0 = -1;
+  for (let i = 0; i < nav.length && nav[i].date <= anchor.d; i++) i0 = i;
+  if (i0 < 0 || dt.days(nav[i0].date, anchor.d) > 5) return [];
+  const out = []; let v = anchor.v;
+  for (let i = i0 + 1; i < nav.length; i++) {
+    const a = nav[i - 1], b = nav[i];
+    if (b.date <= anchor.d) continue;
+    const ua = a.totalEquity / a.unitValue, ub = b.totalEquity / b.unitValue;
+    const r = Math.abs(ub / ua - 1) > 0.02 ? b.totalEquity / a.totalEquity : b.unitValue / a.unitValue;
+    v *= r;
+    out.push({ d: b.date, v: +v.toFixed(4) });
+  }
+  return out;
 }
 function priceSeries(t) {
   const h = histOf(t);
@@ -636,6 +775,13 @@ function intradaySeries(t, range) {
   const pts = d.points.map(p => ({ d: p.t, v: p.c }));
   if (range === '1D' && d.prevClose > 0) pts.unshift({ d: new Date(Date.parse(pts[0].d) - 5 * 60e3).toISOString().replace('.000Z', 'Z'), v: d.prevClose, prev: true });
   return pts;
+}
+// Several ETFs in equal amounts from the start of the window (the intraday
+// counterpart of blendIndex). Empty until every one of them has loaded.
+function intradayBlend(tickers, range) {
+  const list = tickers.map(t => { const s = intradaySeries(t, range); return s.length ? { t, sh: 100 / tickers.length / s[0].v } : null; });
+  if (!list.length || list.some(x => !x)) return [];
+  return list.length === 1 ? intradaySeries(tickers[0], range) : holdingsIntraday(list, range).points;
 }
 // Combined value of several holdings (shares × price) on the union of their
 // bar times. A holding missing a bar keeps its last price.

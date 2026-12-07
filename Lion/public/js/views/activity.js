@@ -1,6 +1,6 @@
 // ---------------------------------------------------------------------------
 // views/activity.js — the fund's full trade history: every buy, sale, split
-// and spinoff since 2012 (imported from the Master File ledger) plus trades
+// and spinoff since 2012 (from the myICLUB Transaction Summary) plus trades
 // recorded in the app since. Realized gains by year, past holdings, and an
 // honest list of gaps found in the source spreadsheet.
 // ---------------------------------------------------------------------------
@@ -17,8 +17,9 @@ VIEWS.activity = {
     const trades = all.filter(x => x.type === 'buy' || x.type === 'sell');
     const years = [...new Set(all.map(x => (x.d || '').slice(0, 4)).filter(Boolean))].sort().reverse();
     const warnings = S.ledger?.warnings?.filter(w => !/no ticker in scope|Unrecognised label|unlabelled Total row/.test(w.msg)) || [];
+    const divs = all.filter(x => x.type === 'dividend' || x.drip).reduce((s, x) => s + (x.amt || 0), 0);
     // Where current Holdings and the trade history disagree (e.g. a stock
-    // bought in the Master File but missing from Holdings). Recent ones first.
+    // bought in myICLUB but missing from Holdings). Recent ones first.
     const checks = holdingChecks().filter(c => c.kind !== 'not-held' || c.recent);
     const oldGaps = holdingChecks().filter(c => c.kind === 'not-held' && !c.recent);
 
@@ -26,7 +27,7 @@ VIEWS.activity = {
       <div class="grid g-4 stagger">
         <div class="card kpi"><div class="kpi-label">${icon('receipt')}Realized gains, all time</div><div class="kpi-value tabular ${signCls(rz.all)}">${cu(rz.all, 'usdSigned')}</div><div class="kpi-foot">${fmt.usdSigned(rz.lt)} long-term · ${fmt.usdSigned(rz.st)} short-term</div></div>
         <div class="card kpi"><div class="kpi-label">${icon('calendar')}Realized in ${dt.today().slice(0, 4)}</div><div class="kpi-value tabular ${signCls(rz.ytd)}">${cu(rz.ytd, 'usdSigned')}</div><div class="kpi-foot">${all.filter(x => x.type === 'sell' && x.d?.startsWith(dt.today().slice(0, 4))).length} sales this year</div></div>
-        <div class="card kpi"><div class="kpi-label">${icon('list')}Trades recorded</div><div class="kpi-value tabular">${cu(trades.length, 'int')}</div><div class="kpi-foot">${fmt.int(trades.filter(x => x.drip).length)} of them dividend reinvestments</div></div>
+        <div class="card kpi"><div class="kpi-label">${icon('list')}Trades recorded</div><div class="kpi-value tabular">${cu(trades.filter(x => !x.drip).length, 'int')}</div><div class="kpi-foot">buys and sales · plus ${fmt.usd(divs, 0)} of dividends since ${S.ledger ? S.ledger.range[0].slice(0, 4) : ''}</div></div>
         <div class="card kpi"><div class="kpi-label">${icon('history')}Past holdings</div><div class="kpi-value tabular">${cu(past.length, 'int')}</div><div class="kpi-foot">companies owned and fully sold</div></div>
       </div>
       <div class="card"><div class="card-h"><div><div class="card-t">${icon('chart-column')}Realized gains by year</div><div class="card-sub">Gain or loss locked in by sales each calendar year. Hover a bar for the short/long-term split</div></div></div>
@@ -38,7 +39,7 @@ VIEWS.activity = {
           ${checks.length ? `<div class="card"><div class="card-h"><div class="card-t">${icon('triangle-alert')}Holdings vs. trade history</div><div class="spacer"></div><a class="chip" href="#/data">See the data ${icon('arrow-right', 'xs')}</a></div>
             <div class="card-b"><ul class="hint" style="margin:0 0 0 16px;display:grid;gap:8px" id="check-list"></ul></div></div>` : ''}
           ${warnings.length ? `<div class="card"><div class="card-h"><div class="card-t">${icon('triangle-alert')}Gaps in the source ledger</div></div>
-            <div class="card-b"><div class="note warn">${icon('info')}<span>The import flagged ${warnings.length} rows in the Master File that need a human look. Nothing was guessed silently. Fix them in the spreadsheet and re-run the import.</span></div>
+            <div class="card-b"><div class="note warn">${icon('info')}<span>The import flagged ${warnings.length} entries in the myICLUB record that look wrong (kept as printed). Fix them in myICLUB and re-run the import.</span></div>
             <details style="margin-top:10px"><summary class="hint" style="cursor:pointer">Show details</summary><ul class="hint" style="margin:8px 0 0 16px;display:grid;gap:6px" id="warn-list"></ul></details></div></div>` : ''}
         </div>
       </div>
@@ -50,7 +51,7 @@ VIEWS.activity = {
       tip: `<div class="tip-row"><span class="nm">Long-term</span><b>${fmt.usdSigned(y.lt)}</b></div><div class="tip-row"><span class="nm">Short-term</span><b>${fmt.usdSigned(y.st)}</b></div><div class="tip-row"><span class="nm">Sales</span><b>${y.n}</b></div>`,
     })), { height: 230, color: 'var(--s1)' });
     const wl = $('#warn-list'); if (wl) {
-      warnings.forEach(w => { const li = document.createElement('li'); li.textContent = (w.row ? `Row ${w.row}: ` : '') + w.msg; wl.appendChild(li); });
+      warnings.forEach(w => { const li = document.createElement('li'); li.textContent = (w.pg ? `Page ${w.pg}: ` : w.row ? `Row ${w.row}: ` : '') + w.msg; wl.appendChild(li); });
       oldGaps.forEach(c => { const li = document.createElement('li'); li.textContent = c.msg; wl.appendChild(li); });
     }
     const cl = $('#check-list'); if (cl) checks.forEach(c => { const li = document.createElement('li'); li.textContent = c.msg; cl.appendChild(li); });
@@ -72,8 +73,8 @@ function drawFeed(el, years) {
   const list = allTxns().filter(x => {
     if (actState.type === 'buy' && !(x.type === 'buy' && !x.drip)) return false;
     if (actState.type === 'sell' && x.type !== 'sell') return false;
-    if (actState.type === 'drip' && !x.drip) return false;
-    if (actState.type === 'event' && (x.type === 'buy' || x.type === 'sell')) return false;
+    if (actState.type === 'drip' && !(x.drip || x.type === 'dividend')) return false;
+    if (actState.type === 'event' && (x.type === 'buy' || x.type === 'sell' || x.type === 'dividend')) return false;
     if (actState.year !== 'all' && !(x.d || '').startsWith(actState.year)) return false;
     if (q && !(x.t || '').includes(q)) return false;
     return true;
@@ -86,13 +87,13 @@ function drawFeed(el, years) {
     if (m !== lastM) { html += `<div class="nav-label" style="padding:14px 20px 6px">${x.d ? MONTHS[+m.slice(5) - 1] + ' ' + m.slice(0, 4) : 'Undated'}</div>`; lastM = m; }
     html += `<div data-i="${i}">${txnLine(x)}</div>`;
   });
-  const totals = list.reduce((a, x) => { if (x.type === 'buy') a.b += x.amt || 0; if (x.type === 'sell') { a.s += x.amt || 0; a.g += x.gain || 0; } return a; }, { b: 0, s: 0, g: 0 });
+  const totals = list.reduce((a, x) => { if (x.type === 'buy' && !x.drip) a.b += x.amt || 0; if (x.type === 'sell') { a.s += x.amt || 0; a.g += x.gain || 0; } return a; }, { b: 0, s: 0, g: 0 });
   host.innerHTML = `<div class="card-h bordered" style="row-gap:10px">
       <div class="card-t">${icon('history')}All activity</div><div class="card-sub">${fmt.int(list.length)} entries</div><div class="spacer"></div>
       <div class="input-wrap" style="width:150px">${icon('search', 'sm')}<input class="input sm" placeholder="Ticker" id="act-q" value="${esc(actState.q)}" style="text-transform:uppercase"/></div>
       <select class="select input sm" id="act-year" style="width:110px"><option value="all">All years</option>${years.map(y => `<option ${actState.year === y ? 'selected' : ''}>${y}</option>`).join('')}</select>
     </div>
-    <div class="row wrap" style="padding:12px 20px 4px;gap:6px">${[['all', 'All'], ['buy', 'Buys'], ['sell', 'Sales'], ['drip', 'Dividend reinvest'], ['event', 'Splits & events']].map(([v, l]) => `<button class="chip ${actState.type === v ? 'on' : ''}" data-type="${v}">${l}</button>`).join('')}
+    <div class="row wrap" style="padding:12px 20px 4px;gap:6px">${[['all', 'All'], ['buy', 'Buys'], ['sell', 'Sales'], ['drip', 'Dividends'], ['event', 'Splits & events']].map(([v, l]) => `<button class="chip ${actState.type === v ? 'on' : ''}" data-type="${v}">${l}</button>`).join('')}
       <span class="spacer"></span><span class="hint">Bought ${fmt.usdCompact(totals.b)} · Sold ${fmt.usdCompact(totals.s)}${totals.g ? ` · <span class="${signCls(totals.g)}">${fmt.usdSigned(totals.g)}</span>` : ''}</span></div>
     <div class="list" id="act-list">${html || `<div class="empty">${icon('search')}<div>No matching activity.</div></div>`}</div>
     ${list.length > shown.length ? `<div style="padding:12px 20px 18px"><button class="btn ghost block" id="act-more">Show ${Math.min(100, list.length - shown.length)} more <span class="muted" style="font-weight:500">· ${fmt.int(list.length - shown.length)} left</span></button></div>` : ''}`;

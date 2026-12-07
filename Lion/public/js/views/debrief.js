@@ -7,7 +7,8 @@
 // the whole sector stays on screen (right): its value, today's move, its
 // weight vs. target vs. the S&P, and a composition bar where each stock's
 // width is its actual share of the sector. The focused stock's chart is
-// drawn against the sector as a whole, weighted by what the fund holds.
+// drawn against the market's sector (its SPDR ETF) and, separately, the
+// fund's other holdings in that sector.
 //
 // Keys: ↑ / ↓ (or K / J) previous / next stock, ← / → previous / next sector.
 // Switching stocks updates the page in place (no reload, URL kept current).
@@ -165,51 +166,57 @@ VIEWS.debrief = {
     }
 
     // chart: the stock vs. the whole sector (weighted by value), optional ETF
-    const etf = sectorBench(sector)[0];
+    const etfs = sectorBench(sector);
     const short = short0(sector);
-    if (layout === 'all') return debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, drawSector, drawComp, setPick: fn => { pickMini = fn; } });
+    if (layout === 'all') return debriefWhole(el, { g, sector, stocks, color, etfs, short, groups, si, drawSector, drawComp, setPick: fn => { pickMini = fn; } });
+    // The yardstick for a stock is the market's sector (its SPDR ETF), not
+    // the fund's own sector line: with two or three holdings that line is
+    // mostly the stock itself (CCJ is two-thirds of Energy + Util.), so the
+    // two moved together by construction. The fund's other holdings in the
+    // sector are shown as their own line, without the stock being discussed.
     const card = chartCard($('#db-chart'), {
-      id: 'debrief', title: '', titleIcon: 'chart-line', height: 320, intraday: true,
+      id: 'debrief', title: '', titleIcon: 'chart-line', height: 320, intraday: true, version: 2,
       defaults: { range: '1W', mode: 'pct', compare: [] },
-      extraCompare: [{ t: DEBRIEF_ETF, name: `Sector ETF: ${sectorBenchName(sector)}` }],
       build(ctx) {
         const t = focusT;
         const others = ctx.compare.filter(x => x !== DEBRIEF_ETF);
-        const wantEtf = ctx.compare.includes(DEBRIEF_ETF);
-        const secName = `${short} sector (weighted)`;
+        const rest = g.pos.filter(p => p.t !== t);
+        const restName = `Rest of LLF ${short} (${rest.map(p => p.t).join(', ')})`;
+        const etfName = `${short} sector: ${sectorBenchName(sector)}`;
         if (isIntraRange(ctx.range)) {
-          ensureIntraday([t, ...g.pos.map(p => p.t), ...(wantEtf ? [etf] : [])], ctx.range);
+          ensureIntraday([t, ...etfs, ...rest.map(p => p.t)], ctx.range);
           const sp = intradaySeries(t, ctx.range);
           if (sp.length < 2) {
             const st = intradayStatus([t], ctx.range);
             return { series: [], empty: st.done ? 'Short-term prices aren\'t available right now. Pick a longer range.' : 'Loading short-term prices…' };
           }
+          const ep = intradayBlend(etfs, ctx.range);
           return {
             series: [
               { key: t, name: t, color: 'var(--text)', points: sp, primary: true },
-              ...(g.pos.length > 1 ? [{ key: 'SEC', name: secName, color, points: holdingsIntraday(g.pos, ctx.range).points }] : []),
-              ...(wantEtf ? [{ key: DEBRIEF_ETF, name: benchName(etf), points: intradaySeries(etf, ctx.range), dashed: true, color: 'var(--text-2)', removable: true }] : []),
+              ...(ep.length > 1 ? [{ key: DEBRIEF_ETF, name: etfName, color, points: ep }] : []),
+              ...(rest.length ? [{ key: 'REST', name: restName, color: 'var(--text-2)', dashed: true, points: holdingsIntraday(rest, ctx.range).points || [] }] : []),
               ...compareIntraday({ ...ctx, compare: others }),
             ],
             xIndex: true,
-            note: `${ctx.range === '1D' ? '5-minute' : '15-minute'} prices, New York time. The sector line is every ${short} holding combined by what the fund owns of each.`,
+            note: `${ctx.range === '1D' ? '5-minute' : '15-minute'} prices, New York time. Sector line = ${sectorBenchName(sector)} (the market's ${short} sector); dashed = the fund's other ${short} holdings.`,
           };
         }
         const s = priceSeries(t);
         if (!s) return { series: [], empty: S.histErr[TICKER_ALIASES[t] || t] ? `No price history for ${t}` : 'Loading price history…' };
         const end = ctx.to || s[s.length - 1].d;
         const from = ctx.from || rangeStart(ctx.range, end);
-        const idx = holdingsReturnIndex(g.pos.filter(p => histOf(p.t)));
-        const b = wantEtf ? sectorBenchSeries(sector) : null;
+        const b = sectorBenchSeries(sector);
+        const idx = rest.length ? holdingsReturnIndex(rest.filter(p => histOf(p.t))) : [];
         return {
           series: [
             { key: t, name: t, color: 'var(--text)', points: sliceSeries(s, from, ctx.to), primary: true },
-            ...(g.pos.length > 1 && idx.length ? [{ key: 'SEC', name: secName, color, points: sliceSeries(idx, from, ctx.to) }] : []),
-            ...(b ? [{ key: DEBRIEF_ETF, name: sectorBenchName(sector), points: sliceSeries(b, from, ctx.to), dashed: true, color: 'var(--text-2)', removable: true }] : []),
+            ...(b ? [{ key: DEBRIEF_ETF, name: etfName, color, points: sliceSeries(b, from, ctx.to) }] : []),
+            ...(idx.length ? [{ key: 'REST', name: restName, color: 'var(--text-2)', dashed: true, points: sliceSeries(idx, from, ctx.to) }] : []),
             ...compareSeries({ ...ctx, compare: others }, from, ctx.to),
           ],
-          markers: txnsFor(t).filter(x => (x.type === 'buy' && !x.drip) || x.type === 'sell').map(x => ({ d: x.d, type: x.type, text: `${x.type === 'buy' ? 'Bought' : 'Sold'} ${fmt.shares(x.sh)} sh${x.px ? ' @ ' + fmt.usd(x.px) : ''}` })),
-          note: `The sector line is every ${short} holding combined by what the fund owns of each (time-weighted). Compare → "Sector ETF" adds ${sectorBenchName(sector)}.`,
+          markers: txnsFor(t).filter(x => (x.type === 'buy' && !x.drip) || x.type === 'sell').map(x => ({ d: x.d, type: x.type, text: tradeText(x) })),
+          note: `Sector line = ${sectorBenchName(sector)}, the market's ${short} sector (price return). Dashed = the fund's other ${short} holdings, time-weighted${rest.length ? '' : ' (none: this is the only one)'}. ${b ? '' : 'Sector ETF prices are still loading.'}`,
         };
       },
     });
@@ -284,7 +291,7 @@ const short0 = s => SECTORS[s]?.short || s;
 // small chart for every holding, each against the sector. Keeps the right
 // column (sector summary + composition) from the one-at-a-time layout.
 const DB_MINI_RANGES = ['1D', '1W', '1M', '3M', 'YTD', '1Y'];
-function debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, drawSector, drawComp, setPick }) {
+function debriefWhole(el, { g, sector, stocks, color, etfs, short, groups, si, drawSector, drawComp, setPick }) {
   let mr = store.get('llf_debrief_mrange', '3M');
   if (!DB_MINI_RANGES.includes(mr)) mr = '3M';
   const secName = `${short} sector (weighted)`;
@@ -296,12 +303,12 @@ function debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, dr
       const wantEtf = ctx.compare.includes(DEBRIEF_ETF);
       const others = ctx.compare.filter(x => x !== DEBRIEF_ETF);
       if (isIntraRange(ctx.range)) {
-        ensureIntraday([...g.pos.map(p => p.t), ...(wantEtf ? [etf] : [])], ctx.range);
+        ensureIntraday([...g.pos.map(p => p.t), ...(wantEtf ? etfs : [])], ctx.range);
         const hi = holdingsIntraday(g.pos, ctx.range);
         if (!hi.points || hi.points.length < 2) return { series: [], empty: 'Loading short-term prices…' };
         return {
           series: [{ key: 'SEC', name: secName, color, points: hi.points, primary: true },
-            ...(wantEtf ? [{ key: DEBRIEF_ETF, name: benchName(etf), points: intradaySeries(etf, ctx.range), dashed: true, color: 'var(--text-2)', removable: true }] : []),
+            ...(wantEtf ? [{ key: DEBRIEF_ETF, name: sectorBenchName(sector), points: intradayBlend(etfs, ctx.range), dashed: true, color: 'var(--text-2)', removable: true }] : []),
             ...compareIntraday({ ...ctx, compare: others })],
           xIndex: true, note: `Every ${short} holding combined by what the fund owns of each.`,
         };
@@ -324,18 +331,19 @@ function debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, dr
   // One stock's line and the sector's line over the chosen range, both in %.
   function miniSeries(p) {
     if (isIntraRange(mr)) {
-      const sp = intradaySeries(p.t, mr), sec = g.pos.length > 1 ? holdingsIntraday(g.pos, mr).points : null;
+      const sp = intradaySeries(p.t, mr), sec = intradayBlend(etfs, mr);
       return { stock: sp, sec, xIndex: true };
     }
     const s = priceSeries(p.t); if (!s) return { stock: null };
     const end = s[s.length - 1].d, from = rangeStart(mr, end);
-    const idx = g.pos.length > 1 ? holdingsReturnIndex(g.pos.filter(x => histOf(x.t))) : null;
-    return { stock: sliceSeries(s, from), sec: idx && idx.length ? sliceSeries(idx, from) : null };
+    // each stock against the market's sector ETF, never against a line it's part of
+    const b = sectorBenchSeries(sector);
+    return { stock: sliceSeries(s, from), sec: b ? sliceSeries(b, from) : null };
   }
   const ret = pts => (pts && pts.length > 1 ? (pts[pts.length - 1].v / pts[0].v - 1) * 100 : null);
   function drawMulti() {
     charts.splice(0).forEach(c => c.destroy());
-    if (isIntraRange(mr)) ensureIntraday(g.pos.map(p => p.t), mr);
+    if (isIntraRange(mr)) ensureIntraday([...g.pos.map(p => p.t), ...etfs], mr);
     const host = $('#db-multi'); if (!host) return;
     host.innerHTML = stocks.map(p => {
       const w = g.val ? p.val / g.val * 100 : 0;
@@ -345,7 +353,7 @@ function debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, dr
           <div style="text-align:right"><div class="strong tabular">${p.hasPrice ? fmt.usd(p.price) : '—'}</div><div class="${signCls(p.dayPct)} tabular" style="font-size:12px;font-weight:700">${p.hasPrice ? fmt.pct(p.dayPct) : ''}</div></div></div>
         <div class="db-mchart" data-mc="${esc(p.t)}"></div>
         <div class="row db-mfoot"><span><b class="${signCls(r)} tabular">${fmt.pct(r, 1)}</b> <span class="muted">${mr}</span></span>
-          <span class="muted">sector <b class="${signCls(rs)} tabular">${fmt.pct(rs, 1)}</b></span><span class="spacer"></span>
+          <span class="muted" title="${esc(sectorBenchName(sector))}">${esc(sectorBench(sector).join('+'))} <b class="${signCls(rs)} tabular">${fmt.pct(rs, 1)}</b></span><span class="spacer"></span>
           <span class="muted tabular" title="Share of the sector by value">${w.toFixed(1)}% · ${fmt.usdCompact(p.val)}</span></div>
       </div>`;
     }).join('');
@@ -356,7 +364,7 @@ function debriefWhole(el, { g, sector, stocks, color, etf, short, groups, si, dr
       charts.push(lineChart(box, {
         mode: 'pct', height: 96, compact: true, xIndex: m.xIndex,
         series: [{ key: p.t, name: p.t, color: 'var(--text)', points: m.stock, primary: true },
-          ...(m.sec && m.sec.length > 1 ? [{ key: 'SEC', name: 'Sector', color, points: m.sec, dashed: true }] : [])],
+          ...(m.sec && m.sec.length > 1 ? [{ key: 'SEC', name: sectorBenchName(sector), color, points: m.sec, dashed: true }] : [])],
       }));
     });
     $$('.db-mcard', host).forEach(c => {

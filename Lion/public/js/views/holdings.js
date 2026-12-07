@@ -26,7 +26,7 @@ VIEWS.holdings = {
             <form class="card-b stack" id="cash-form" style="gap:12px">
               <div class="field"><label for="c-bank">Bank balance</label><input class="input" id="c-bank" type="number" step="0.01" value="${S.cashBank}"/></div>
               <div class="field"><label for="c-brok">Brokerage cash</label><input class="input" id="c-brok" type="number" step="0.01" value="${S.cashBrok}"/></div>
-              <div class="field"><label for="c-units">Units outstanding</label><input class="input" id="c-units" type="number" step="0.0001" value="${S.units}"/>
+              <div class="field"><label for="c-units">Units outstanding</label><input class="input" id="c-units" type="number" step="0.0001" value="${fundUnits()}"/>
                 <div class="hint">Changes when investors add or withdraw money. Unit value = fund value ÷ units.</div></div>
               <div class="summary-box"><div class="r"><span class="muted">Total cash</span><b class="tabular" id="c-total">${fmt.usd(t.cash)}</b></div><div class="r"><span class="muted">Unit value</span><b class="tabular" id="c-unit">${fmt.usd(t.unit)}</b></div></div>
               <button class="btn primary block" type="submit">${icon('save', 'sm')}Save cash &amp; units</button>
@@ -51,7 +51,7 @@ VIEWS.holdings = {
       const btn = form.querySelector('button[type=submit]');
       const u = parseFloat($('#c-units').value);
       if (!(u > 0)) { $('#c-units').classList.add('err'); return; }
-      S.cashBank = parseFloat($('#c-bank').value) || 0; S.cashBrok = parseFloat($('#c-brok').value) || 0; S.units = u;
+      S.cashBank = parseFloat($('#c-bank').value) || 0; S.cashBrok = parseFloat($('#c-brok').value) || 0; S.units = u; S.unitsAsOf = dt.today();
       invalidate();
       const ok = await withBusy(btn, async () => !!(await api.saveCash()) && !!(await api.saveUnits()));
       if (ok) { saveSnapshot(); renderRail(); }

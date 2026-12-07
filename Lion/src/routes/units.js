@@ -12,15 +12,19 @@ export async function handleUnits(request, env) {
   const client = kv(env);
   try {
     if (request.method === 'GET') {
-      const units = await client.get('fund_units');
-      return json({ units: typeof units === 'number' && units > 0 ? units : DEFAULT_UNITS });
+      const [units, asOf] = await Promise.all([client.get('fund_units'), client.get('fund_units_asof')]);
+      return json({ units: typeof units === 'number' && units > 0 ? units : DEFAULT_UNITS, asOf: typeof asOf === 'string' ? asOf : null });
     } else if (request.method === 'POST') {
       if (!(await verify(bearerFrom(request), 'holdings', env))) return json({ error: 'Unauthorized' }, 401);
       const body = await request.json();
       const units = Number(body && body.units);
       if (!(units > 0)) return json({ error: 'units must be a positive number' }, 400);
+      // When the count was last set, so the app can tell whether the saved
+      // number or the exported myICLUB member record is newer.
+      const asOf = typeof body.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.asOf) ? body.asOf : new Date().toISOString().slice(0, 10);
       await client.set('fund_units', units);
-      return json({ success: true, units });
+      await client.set('fund_units_asof', asOf);
+      return json({ success: true, units, asOf });
     }
     return json({ error: 'Method not allowed' }, 405);
   } catch (error) {

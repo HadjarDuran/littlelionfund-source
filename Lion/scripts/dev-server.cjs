@@ -18,6 +18,10 @@
  * server). Password for every lock: "dev".
  * STALE=SPY node Lion/scripts/dev-server.cjs  simulates a ticker whose price
  * history stopped updating (to test the "thru <date>" warnings).
+ * LIVE=1 node Lion/scripts/dev-server.cjs  reads REAL data instead: every
+ * GET /api/* (prices, holdings, cash, units, unit value, NAV history) is
+ * fetched from the live site (LIVE_URL to override). Nothing is ever written
+ * there: saves still go to this server's memory only.
  * (`npm run dev` / `wrangler dev` runs the real Worker instead, but needs
  * the database secrets in Lion/.dev.vars.)
  */
@@ -31,6 +35,13 @@ const ledger = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'ledger.json')
 const fixturePath = path.join(__dirname, 'dev-fixture.json');
 const fx = fs.existsSync(fixturePath) ? JSON.parse(fs.readFileSync(fixturePath, 'utf8')) : null;
 const TODAY = (fx && fx.asOf) || new Date().toISOString().slice(0, 10);
+const LIVE = process.env.LIVE ? (process.env.LIVE_URL || 'https://littlelionfunddashboard.dwu-4ce.workers.dev') : null;
+// Read-only fetch from the live site (curl, so the machine's HTTPS proxy settings apply).
+const { execFile } = require('child_process');
+const liveGet = url => new Promise(ok => execFile('curl', ['-sS', '-m', '40', LIVE + url], { maxBuffer: 64 << 20 }, (e, out) => {
+  if (e) return ok(null); try { ok(JSON.parse(out)); } catch { ok(null); }
+}));
+const liveCache = {};
 
 // ---- deterministic simulated prices ---------------------------------------
 function rng(seed) {
@@ -133,6 +144,16 @@ http.createServer(async (req, res) => {
     const route = p.slice(5);
     await new Promise(r => setTimeout(r, +process.env.API_DELAY || 60));
     const tk = (u.searchParams.get('ticker') || '').toUpperCase();
+    if (LIVE && req.method === 'GET') {
+      // Records are read once and then kept here, so mocked saves stick.
+      const rec = { holdings: 'holdings', cash: 'cash', weightings: 'weightings', unitvalue: 'unitvalue', units: 'units', 'nav-history': 'nav_daily', transactions: 'transactions_added' }[route];
+      if (rec) {
+        if (!(rec in liveCache)) { const d = await liveGet(p); if (d) { liveCache[rec] = true; db[rec] = rec === 'units' ? d : d; } }
+        if (rec === 'units') return send(res, 200, typeof db.units === 'object' ? db.units : { units: db.units });
+        return send(res, 200, db[rec]);
+      }
+      if (route !== 'auth') { const d = await liveGet(p + u.search); return d ? send(res, 200, d) : send(res, 502, { error: 'live fetch failed' }); }
+    }
     // STALE=SPY,QQQ simulates a price source that stopped updating mid-October.
     if (route === 'hist') {
       const stale = (process.env.STALE || '').toUpperCase().split(',').includes(tk);
@@ -166,8 +187,8 @@ http.createServer(async (req, res) => {
       return src.pwd === 'dev' ? send(res, 200, { ok: true, token: 'dev-token' }) : send(res, 401, { ok: false });
     }
     if (route === 'units') {
-      if (req.method === 'POST') { if (!authed(req)) return send(res, 401, {}); db.units = (await readBody(req)).units; }
-      return send(res, 200, { units: db.units });
+      if (req.method === 'POST') { if (!authed(req)) return send(res, 401, {}); const b = await readBody(req); db.units = { units: b.units, asOf: b.asOf || TODAY }; liveCache.units = true; }
+      return send(res, 200, typeof db.units === 'object' ? db.units : { units: db.units });
     }
     if (route === 'transactions' && req.method === 'POST') {
       if (!authed(req)) return send(res, 401, { error: 'Unauthorized' });
@@ -186,7 +207,7 @@ http.createServer(async (req, res) => {
         const body = await readBody(req);
         // same guard as the real Worker
         if (route === 'holdings' && Array.isArray(body) && !body.length && db.holdings.length) return send(res, 409, { error: 'Refusing to replace the existing holdings with an empty list. Reload the page and try again.' });
-        db[keyMap[route]] = body; return send(res, 200, { success: true });
+        db[keyMap[route]] = body; liveCache[keyMap[route]] = true; return send(res, 200, { success: true });
       }
       return send(res, 200, db[keyMap[route]]);
     }

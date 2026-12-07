@@ -10,16 +10,16 @@
 // what-if that leaves out every stock the fund sold along the way and the
 // cash it held, so it reads far better than the fund really did.
 const PORTFOLIO_SOURCES = [
-  ['fund', 'Unit value', 'The fund\'s actual return: recorded month-end unit value since 2012, plus today\'s live value'],
+  ['fund', 'Unit value', 'The fund\'s actual return: daily unit value since May 2012, rebuilt from every trade, dividend, deposit and withdrawal in the myICLUB record'],
   ['holdings', 'Today\'s holdings', 'What-if: today\'s holdings priced back to when each position was bought. Not the fund\'s actual return'],
 ];
 RANGE_LABEL.BUY = 'Since first buy';
 
 function portfolioBuild(ctx) {
   if (isIntraRange(ctx.range)) {
-    // The unit value is monthly, so 1D/1W always show today's holdings.
+    // The unit value is one number per day, so 1D/1W show today's holdings.
     const out = intradayBuild(positions(), ctx, 'LLF holdings');
-    if (ctx.source === 'fund' && out.series?.length) out.note = 'The unit value is recorded monthly, so 1D and 1W show today\'s holdings. ' + (out.note || '');
+    if (ctx.source === 'fund' && out.series?.length) out.note = 'The unit value is one number per day (at the close), so 1D and 1W show today\'s holdings minute by minute. ' + (out.note || '');
     return out;
   }
   if (ctx.source === 'fund') {
@@ -27,18 +27,19 @@ function portfolioBuild(ctx) {
     if (base.length < 2) return { series: [], empty: 'No unit value history recorded yet' };
     const end = ctx.to || base[base.length - 1].d;
     const want = ctx.from || rangeStart(ctx.range, end);
-    // Start on the recorded month-end nearest the range start (same rule as
-    // the returns table), not up to a month or more before it.
+    // Start on the record's point nearest the range start (same rule as the
+    // returns table).
     const from = want ? (nearestPoint(base, want) || want) : null;
     const pts = sliceSeries(base, from, ctx.to);
-    // Name any stretch with no month-end recorded (drawn dashed on the chart).
+    // Name any stretch with no value recorded (drawn dashed on the chart).
     const holes = [];
     for (let i = 1; i < pts.length; i++) if (dt.days(pts[i - 1].d, pts[i].d) > 45) holes.push(`${dt.monYr(dt.addDays(pts[i - 1].d, 1))} – ${dt.monYr(dt.addMonths(pts[i].d, -1))}`);
     return {
       warn: holes.length ? `No unit value recorded ${holes.join(', ')}` : null,
       series: [{ key: 'fund', name: 'LLF unit value', points: pts, primary: true }, ...compareSeries(ctx, from, ctx.to)],
       fmt: v => '$' + v.toFixed(v < 100 ? 2 : 0),
-      note: 'Month-end unit value as recorded by the fund (includes cash and every past holding), so its line only bends once a month. Benchmarks are daily closes from the same starting date, price return only.',
+      note: S.fundDaily ? `Daily unit value rebuilt from the myICLUB record (every holding the fund has owned, its cash, dividends and member deposits), through ${dt.long(S.fundDaily.rows[S.fundDaily.rows.length - 1][0])}; after that, the app's daily snapshots. Benchmarks are their own daily closes from the same starting day, price return only.`
+        : 'Month-end unit value as recorded by the fund (includes cash and every past holding), so its line only bends once a month. Benchmarks are daily closes from the same starting date, price return only.',
     };
   }
   const pos = positions().filter(p => histOf(p.t));
@@ -96,7 +97,7 @@ function benchReturns(el, { tickers = ['SPY', 'QQQ', 'DIA'], periods = BENCH_PER
   };
   el.innerHTML = `<div class="table-wrap"><table class="t"><thead><tr><th class="left">As of ${fs[fs.length - 1].live ? 'today (live)' : dt.long(end)}</th>${periods.map(([l, p]) => `<th title="${p === null ? 'Since inception (' + dt.monYr(start) + ')' : ''}">${l}</th>`).join('')}</tr></thead>
     <tbody>${row('Little Lion Fund', fs, true)}${tickers.map(t => row(benchName(t), priceSeries(t), false, t)).join('')}</tbody></table></div>
-    <div class="chart-foot">${icon('info')}<span>Total return over each period; under it, the same return per year (compounded) for periods over a year. Fund = month-end unit value, plus today's live value; it includes dividends. Benchmarks = ETF price only, on the same dates (dividends would add roughly 1.5–2% a year).${uvSpikes().length ? ` Left out as likely typos: ${uvSpikes().map(r => `${dt.monYr(r.d)} (${fmt.usd(r.u)})`).join(', ')}. <a href="#/unitvalue">Check on Unit Value</a>.` : ''}</span></div>`;
+    <div class="chart-foot">${icon('info')}<span>Total return over each period; under it, the same return per year (compounded) for periods over a year. Fund = ${S.fundDaily ? 'daily unit value rebuilt from the myICLUB record' : 'month-end unit value'}, plus today's live value; it includes dividends. Benchmarks = ETF price only, on the same dates (dividends would add roughly 1.5–2% a year).${!S.fundDaily && uvSpikes().length ? ` Left out as likely typos: ${uvSpikes().map(r => `${dt.monYr(r.d)} (${fmt.usd(r.u)})`).join(', ')}. <a href="#/unitvalue">Check on Unit Value</a>.` : ''}</span></div>`;
 }
 
 // ------------------------------------------------------------- Performance
@@ -190,7 +191,7 @@ VIEWS.stock = {
     const showDrip = () => !!store.get('llf_show_drip');
     const markers = () => trades.filter(x => (x.type === 'buy' && (!x.drip || showDrip())) || x.type === 'sell').map(x => ({
       d: x.d, type: x.type,
-      text: `${x.type === 'buy' ? (x.drip ? 'Reinvested' : 'Bought') : 'Sold'} ${fmt.shares(x.sh)} sh${x.px ? ' @ ' + fmt.usd(x.px) : ''}${x.gain != null && x.type === 'sell' ? ` · ${fmt.usdSigned(x.gain)} gain` : ''}`,
+      text: `${tradeText(x)}${x.gain != null && x.type === 'sell' ? ` · ${fmt.usdSigned(x.gain)} gain` : ''}`,
     }));
     const etf = sector ? SECTORS[sector]?.etf?.[0] : null;
     const ranges = [...RANGES, ...(firstBuy ? ['BUY'] : [])];
@@ -234,6 +235,8 @@ function txnBadge(x) {
   if (x.type === 'sell') return `<span class="badge sell">${icon('arrow-up-from-line', 'xs')}Sell</span>${x.src === 'app' ? ' <span class="badge" title="Recorded in this app">app</span>' : ''}`;
   if (x.type === 'split') return `<span class="badge">${icon('split', 'xs')}Split${x.ratio ? ' ' + esc(x.ratio) : ''}</span>`;
   if (x.type === 'spinoff') return `<span class="badge">${icon('git-compare', 'xs')}Spinoff</span>`;
+  if (x.type === 'merger') return `<span class="badge">${icon('git-compare', 'xs')}Merger</span>`;
+  if (x.type === 'dividend') return `<span class="badge">${icon('coins', 'xs')}${x.amt < 0 ? 'Tax' : 'Dividend'}</span>`;
   if (x.type === 'basis_adj') return `<span class="badge">${icon('receipt', 'xs')}Basis adj.</span>`;
   return `<span class="badge">${icon('info', 'xs')}Note</span>`;
 }
