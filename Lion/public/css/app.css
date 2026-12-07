@@ -486,6 +486,8 @@ table.t tfoot td { font-weight: 700; border-top: 1px solid var(--border-strong);
   width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-size: 11px; font-weight: 800; letter-spacing: -.3px;
   color: #fff; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .15);
 }
+.tk-logo.img { background: #1c2230; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); box-sizing: border-box }
+.tk-logo.img img { width: 64%; height: 64%; object-fit: contain; display: block }
 .tk-name { font-weight: 700 }
 .tk-sub { font-size: 12px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis }
 .bar-cell { display: flex; align-items: center; gap: 8px; justify-content: flex-end }
@@ -890,3 +892,53 @@ td.flash-up, td.flash-down { border-radius: 6px }
   .how-t tr { display: block; padding: 12px 20px; border-bottom: 1px solid var(--border) }
   .how-t td { display: block; border: 0 !important; padding: 2px 0 !important; min-width: 0 !important }
 }
+
+/* Holdings heatmap (views/heatmap.js): fixed tile colours with white text,
+   the same in light and dark themes. */
+.hm-card { position: relative }
+.hm { position: relative; width: 100%; border-radius: 12px; overflow: hidden; user-select: none; transition: height var(--t) var(--ease-out) }
+.hm-t {
+  position: absolute; border-radius: 8px; color: #fff; overflow: hidden; text-decoration: none; display: block;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06);
+  transition: filter var(--t-fast), box-shadow var(--t-fast), background-color var(--t) var(--ease-out);
+  animation: hmIn .45s var(--ease-out) both; animation-delay: var(--d, 0ms);
+}
+.hm-t:hover, .hm-t:focus-visible { filter: brightness(1.12); box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); outline: none; z-index: 2 }
+@keyframes hmIn { from { opacity: 0; transform: scale(.96) } to { opacity: 1; transform: none } }
+@media (prefers-reduced-motion: reduce) { .hm-t { animation: none } }
+.quiet .hm-t { animation: none } /* background refreshes redraw without replaying the entrance */
+.hm-tx { position: absolute; left: 0; top: 0; right: 0; padding: 12px 14px; line-height: 1.25; min-width: 0 }
+.hm-tk { font-weight: 800; font-size: 15px; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.hm-nm { font-size: 12.5px; opacity: .72; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px }
+.hm-pc { font-size: 13.5px; font-weight: 650; margin-top: 4px; display: flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; white-space: nowrap }
+.hm-arr { flex-shrink: 0 }
+.hm-arr { width: 16px; height: 16px; border-radius: 50%; background: rgba(255, 255, 255, .9); color: rgba(0, 0, 0, .7); display: grid; place-items: center }
+.hm-arr .i { width: 11px; height: 11px; stroke-width: 3 }
+.hm-t.lg .hm-tk { font-size: 17px }
+.hm-t.lg .hm-pc { font-size: 14.5px }
+.hm-t.sm .hm-tx { padding: 7px 8px } .hm-t.sm .hm-tk { font-size: 12.5px } .hm-t.sm .hm-pc { font-size: 11.5px; margin-top: 1px }
+.hm-t.xs .hm-tx { padding: 4px 5px } .hm-t.xs .hm-tk { font-size: 10.5px }
+.hm-logo { position: absolute; width: 38px; height: 38px; border-radius: 10px; background: rgba(0, 0, 0, .28); display: grid; place-items: center }
+.hm-logo img { width: 66%; height: 66%; object-fit: contain; display: block }
+.hm-logo.tr { top: 10px; right: 10px }
+.hm-t.has-tr .hm-tk, .hm-t.has-tr .hm-nm { margin-right: 46px }
+.hm-logo.bl { left: 12px; bottom: 12px }
+.hm-t.md .hm-logo { width: 32px; height: 32px }
+.hm-sec { position: absolute; border-radius: 10px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border) }
+.hm-sec-h { height: 22px; display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 11.5px; font-weight: 700; color: var(--text-2); white-space: nowrap; overflow: hidden }
+.hm-sec-h span { overflow: hidden; text-overflow: ellipsis }
+.hm-sec-h b { margin-left: auto; font-variant-numeric: tabular-nums }
+.hm-foot { display: flex; gap: 18px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-top: 14px }
+.hm-sum { font-size: 13.5px; line-height: 1.6; color: var(--text-2); flex: 1; min-width: 260px }
+.hm-sum a { color: var(--text) }
+.hm-scale { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 4px }
+.hm-scale i { width: 140px; height: 8px; border-radius: 8px; display: block }
+.hm-tip {
+  position: absolute; z-index: 30; pointer-events: none; min-width: 200px; padding: 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lg); font-size: 12.5px;
+  opacity: 0; transform: translateY(4px) scale(.98); transition: opacity var(--t-fast), transform var(--t-fast) var(--ease-out);
+}
+.hm-tip.on { opacity: 1; transform: none }
+.hm-tip .tip-row { display: flex; align-items: center; gap: 8px; padding: 2px 0 }
+.hm-tip .tip-row .nm { color: var(--text-2); flex: 1 }
+.hm-tip .tip-row b { font-weight: 700; margin-left: 10px; font-variant-numeric: tabular-nums }

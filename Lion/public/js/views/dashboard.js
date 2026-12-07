@@ -44,6 +44,7 @@ VIEWS.dashboard = {
           <div class="card"><div class="card-h"><div class="card-t">${icon('activity')}Today's movers</div></div><div id="movers" style="padding-top:6px"></div></div>
         </div>
       </div>
+      <div class="card mt hm-card" id="heat-card"></div>
       <div class="card mt" id="pos-card"></div>
       <div class="card mt"><div class="card-h"><div class="card-t">${icon('history')}Recent activity</div><div class="spacer"></div><a class="chip" href="#/activity">All activity ${icon('arrow-right', 'xs')}</a></div><div id="recent" style="padding-top:6px"></div></div></div>`;
     const hv = $('#hero-v'); hv._v = this._lastTotal; countUp(hv, t.total, fmt.usd, 1100); this._lastTotal = t.total;
@@ -54,6 +55,7 @@ VIEWS.dashboard = {
       build: portfolioBuild, intraday: true,
     });
     benchReturns($('#dash-bench'), { tickers: ['SPY', 'QQQ'], periods: BENCH_PERIODS.filter(p => p[0] !== '1M') });
+    const heat = heatmapCard($('#heat-card'));
     drawPositions();
     drawAlloc();
     drawRecent($('#recent'), allTxns().filter(x => !x.drip && (x.type === 'buy' || x.type === 'sell')).slice(0, 8), true);
@@ -62,7 +64,7 @@ VIEWS.dashboard = {
     document.fonts && document.fonts.ready.then(() => balanceDash());
     const onResize = debounce(balanceDash, 150);
     window.addEventListener('resize', onResize);
-    return () => { card.destroy(); window.removeEventListener('resize', onResize); };
+    return () => { card.destroy(); heat.destroy(); window.removeEventListener('resize', onResize); };
   },
 };
 

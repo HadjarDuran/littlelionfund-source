@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const pub = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'js');
-const FILES = ['icons.js', 'util.js', 'data.js', 'chart.js', 'ui.js'];
+const FILES = ['icons.js', 'logos.js', 'util.js', 'data.js', 'chart.js', 'ui.js', 'views/heatmap.js'];
 
 export function loadApp() {
   const mem = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; };

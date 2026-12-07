@@ -495,6 +495,39 @@ function lineChart(el, cfg) {
 }
 
 // Small, non-interactive trend line (cards, rail snapshot).
+// Squarified treemap (Bruls, Huizing & van Wijk): boxes with areas in
+// proportion to each item's v, packed into x,y,w,h, kept as close to square
+// as possible. Items are laid out largest first. Returns [{item, x, y, w, h}].
+function squarify(items, x, y, w, h) {
+  const list = items.filter(it => it.v > 0).sort((a, b) => b.v - a.v);
+  const total = list.reduce((s, it) => s + it.v, 0);
+  if (!list.length || !(w > 0) || !(h > 0)) return [];
+  const k = (w * h) / total;
+  let rest = list.map(it => ({ it, a: it.v * k }));
+  const out = [];
+  const worst = (row, side) => {
+    const s = row.reduce((t, r) => t + r.a, 0), mx = Math.max(...row.map(r => r.a)), mn = Math.min(...row.map(r => r.a));
+    return Math.max(side * side * mx / (s * s), (s * s) / (side * side * mn));
+  };
+  while (rest.length) {
+    const side = Math.min(w, h);
+    const row = [rest[0]]; let i = 1;
+    while (i < rest.length && worst([...row, rest[i]], side) <= worst(row, side)) row.push(rest[i++]);
+    rest = rest.slice(i);
+    const s = row.reduce((t, r) => t + r.a, 0);
+    if (w >= h) { // a column down the left edge
+      const cw = rest.length ? s / h : w; let cy = y;
+      row.forEach((r, j) => { const rh = j === row.length - 1 ? y + h - cy : r.a / cw; out.push({ item: r.it, x, y: cy, w: cw, h: rh }); cy += rh; });
+      x += cw; w -= cw;
+    } else {      // a row across the top
+      const rh = rest.length ? s / w : h; let cx = x;
+      row.forEach((r, j) => { const rw = j === row.length - 1 ? x + w - cx : r.a / rh; out.push({ item: r.it, x: cx, y, w: rw, h: rh }); cx += rw; });
+      y += rh; h -= rh;
+    }
+  }
+  return out;
+}
+
 function sparkline(el, points, color, { height = 40, area = true, baseline = false } = {}) {
   if (!el) return;
   if (!points || points.length < 2) { el.innerHTML = ''; return; }

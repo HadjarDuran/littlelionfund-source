@@ -52,6 +52,7 @@ This reads and writes the live data.
 | `Lion/public/data/` | Built from the myICLUB Transaction Summary by `Lion/scripts/myiclub/` (don't hand-edit): `ledger.json` (every trade, dividend, split and member deposit/withdrawal since 2012), `fund.json` (the fund rebuilt for every trading day), `prices/` (delisted stocks' daily closes). |
 | `Lion/src/worker.js` | The Worker: routes `/api/*` to `src/routes/*.js`, runs the daily NAV snapshot (cron). |
 | `Lion/src/lib/` | Auth tokens, Redis client, holdings diff, transaction validation (all unit-tested in `Lion/test/`). |
+| `Lion/public/logos/` | Company logos (96 px PNG) for the stocks the fund holds or held, listed in `js/logos.js`. Refresh with `python3 Lion/scripts/fetch_logos.py` after buying a new stock. A stock without one gets a coloured letter tile. |
 | `Lion/scripts/` | Developer tools (`myiclub/` rebuild, preview server, fixture builder, CI deploy). Not served: only `public/` is. |
 | `.github/workflows/` | Tests, deploy, live-site verification, and repair tools (restore holdings, rebuild NAV days). |
 
@@ -59,7 +60,7 @@ This reads and writes the live data.
 
 | Page | Route | Who |
 |---|---|---|
-| Overview | `#/` | Everyone: fund value, KPIs, performance vs S&P, returns table, positions, allocation, movers, recent trades |
+| Overview | `#/` | Everyone: fund value, KPIs, performance vs S&P, returns table, holdings heatmap (box = weight, colour = today, 1M, YTD or since bought; by stock or by sector), positions, allocation, movers, recent trades |
 | Performance | `#/performance` | Everyone: big chart with all controls, returns vs benchmarks, holdings grid |
 | Stock detail | `#/stock/TICKER` | Everyone: price chart with the fund's buy/sell markers, position stats, full trade history. Works for past holdings too |
 | Sectors | `#/sectors`, `#/sectors/Name` | Everyone: each sector vs its SPDR sector ETF and vs target weight |

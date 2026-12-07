@@ -146,6 +146,14 @@ function tickerColor(t) {
   let h = 0; for (const c of String(t)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return LOGO_COLORS[h % LOGO_COLORS.length];
 }
-const tkLogo = (t, size) => `<span class="tk-logo" style="background:${tickerColor(t)}${size ? `;width:${size}px;height:${size}px;border-radius:${Math.round(size * .28)}px;font-size:${Math.max(9, Math.round(size * .27))}px` : ''}">${esc(String(t).slice(0, 4))}</span>`;
+// The company's logo (on a dark tile: the logos are light, made for dark
+// backgrounds) when one ships in /logos, else the coloured letter square.
+const logoKey = t => { const k = String(t || '').toUpperCase(); return typeof LOGOS !== 'undefined' && LOGOS.has(k) ? k : null; };
+const tkLogo = (t, size) => {
+  const dim = size ? `width:${size}px;height:${size}px;border-radius:${Math.round(size * .28)}px;` : '';
+  const k = logoKey(t);
+  if (k) return `<span class="tk-logo img" style="${dim}"><img src="/logos/${k}.png" alt="" loading="lazy" decoding="async" draggable="false"/></span>`;
+  return `<span class="tk-logo" style="${dim}background:${tickerColor(t)}${size ? `;font-size:${Math.max(9, Math.round(size * .27))}px` : ''}">${esc(String(t).slice(0, 4))}</span>`;
+};
 
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
